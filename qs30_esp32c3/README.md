@@ -1,53 +1,39 @@
-| Supported Targets | ESP32 | ESP32-C2 | ESP32-C3 | ESP32-C5 | ESP32-C6 | ESP32-C61 | ESP32-H2 | ESP32-P4 | ESP32-S2 | ESP32-S3 | Linux |
-| ----------------- | ----- | -------- | -------- | -------- | -------- | --------- | -------- | -------- | -------- | -------- | ----- |
+# QS30 ESP32-C3 辉光管时钟
 
-# Hello World Example
+这是基于 ESP-IDF 5.4.2 的 ESP32-C3-WROOM-02U 固件，驱动 PCF8563 RTC、4 个辉光管、两路冒号和六级 74HC595，并提供手机 AP 配网和本机时间同步。
 
-Starts a FreeRTOS task to print "Hello World".
+## 编译和烧录
 
-(See the README.md file in the upper level 'examples' directory for more information about examples.)
-
-## How to use example
-
-Follow detailed instructions provided specifically for this example.
-
-Select the instructions depending on Espressif chip installed on your development board:
-
-- [ESP32 Getting Started Guide](https://docs.espressif.com/projects/esp-idf/en/stable/get-started/index.html)
-- [ESP32-S2 Getting Started Guide](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s2/get-started/index.html)
-
-
-## Example folder contents
-
-The project **hello_world** contains one source file in C language [hello_world_main.c](main/hello_world_main.c). The file is located in folder [main](main).
-
-ESP-IDF projects are built using CMake. The project build configuration is contained in `CMakeLists.txt` files that provide set of directives and instructions describing the project's source files and targets (executable, library, or both).
-
-Below is short explanation of remaining files in the project folder.
-
-```
-├── CMakeLists.txt
-├── pytest_hello_world.py      Python script used for automated testing
-├── main
-│   ├── CMakeLists.txt
-│   └── hello_world_main.c
-└── README.md                  This is the file you are currently reading
+```bash
+source /home/fang/esp/v5.4.2/esp-idf/export.sh
+idf.py set-target esp32c3
+idf.py build
+idf.py -p /dev/ttyACM0 flash monitor
 ```
 
-For more information on structure and contents of ESP-IDF projects, please refer to Section [Build System](https://docs.espressif.com/projects/esp-idf/en/latest/esp32/api-guides/build-system.html) of the ESP-IDF Programming Guide.
+首次启动会建立开放热点 `QS30-Clock-XXXX`（XXXX 是 SoftAP MAC 的最后两字节），手机连接后访问 [http://192.168.4.1/](http://192.168.4.1/)。网页可同步手机当前本地时间，也可设置 AP 密码。密码为空表示开放热点，非空密码必须为 8–63 字节；保存密码后设备约 2 秒重启。
 
-## Troubleshooting
+长按 GPIO9 约 8 秒会清除 AP 密码并重启，RTC 时间不会被清除。GPIO9 是 ESP32-C3 启动绑带引脚，上电或复位时不要按住按键，否则芯片可能进入下载模式。
 
-* Program upload failure
+## 硬件接口
 
-    * Hardware connection is not correct: run `idf.py -p PORT monitor`, and reboot your board to see if there are any output logs.
-    * The baud rate for downloading is too high: lower your baud rate in the `menuconfig` menu, and try again.
+| GPIO | 功能 |
+| --- | --- |
+| GPIO3 / GPIO4 | PCF8563 SCL / SDA，100 kHz，地址 `0x51` |
+| GPIO5 / GPIO6 / GPIO7 | 74HC595 DSIN / SHCP / STCP |
+| GPIO9 | 按键输入，上拉，低电平有效 |
+| GPIO10 | HVEN，默认高电平开启高压 |
 
-## Technical support and feedback
+显示映射严格按仓库上一级的《硬件连接关系.md》实现，NC 输出永远为 0。数据从第 6 级到第 1 级、每级 Q7 到 Q0 移位，以匹配 DSIN 进入第 1 级的级联方向。`main/board_config.h` 集中定义高压有效电平，如实测硬件逻辑相反，只需修改 `BOARD_HVEN_ACTIVE_LEVEL`。
 
-Please use the following feedback channels:
+## HTTP API
 
-* For technical queries, go to the [esp32.com](https://esp32.com/) forum
-* For a feature request or bug report, create a [GitHub issue](https://github.com/espressif/esp-idf/issues)
+- `GET /api/status`：返回 RTC 有效性、日期时间、SSID 和是否加密。
+- `POST /api/time`：发送 `{year,month,day,hour,minute,second}`，写入并校验 PCF8563。
+- `POST /api/ap`：发送 `{password}`；空字符串清除密码，8–63 字节字符串启用 WPA2。
 
-We will get back to you as soon as possible.
+RTC 无效、I²C 通信失败或时间写入失败时，显示清空并关闭高压。固件不连接外部 Wi‑Fi，也不使用 NTP；网页发送的是手机当前本地时间。
+
+## 安全上电顺序
+
+固件启动后先将 HVEN 置为关闭并清空 74HC595，随后初始化 RTC、按键和网络。只有读取到合法 RTC 时间后才开启高压和显示。首次接线调试时应先断开高压，只检查 74HC595 位序，再进行带高压测试。

@@ -1,0 +1,328 @@
+#include "network_portal.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "app_clock.h"
+#include "cJSON.h"
+#include "dns_server.h"
+#include "esp_check.h"
+#include "esp_event.h"
+#include "esp_log.h"
+#include "esp_mac.h"
+#include "esp_netif.h"
+#include "esp_system.h"
+#include "esp_wifi.h"
+#include "esp_http_server.h"
+#include "lwip/inet.h"
+#include "settings.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+extern const char root_html_start[] asm("_binary_root_html_start");
+extern const char root_html_end[] asm("_binary_root_html_end");
+
+static const char *TAG = "portal";
+static char s_ssid[33];
+static char s_password[SETTINGS_AP_PASSWORD_MAX_BYTES + 1];
+static httpd_handle_t s_http_server;
+static bool s_restart_pending;
+
+static void wifi_event_handler(void *arg, esp_event_base_t event_base,
+                               int32_t event_id, void *event_data)
+{
+    (void)arg;
+    if (event_base != WIFI_EVENT) {
+        return;
+    }
+    if (event_id == WIFI_EVENT_AP_STACONNECTED) {
+        wifi_event_ap_staconnected_t *event = event_data;
+        ESP_LOGI(TAG, "station " MACSTR " connected, AID=%d", MAC2STR(event->mac), event->aid);
+    } else if (event_id == WIFI_EVENT_AP_STADISCONNECTED) {
+        wifi_event_ap_stadisconnected_t *event = event_data;
+        ESP_LOGI(TAG, "station " MACSTR " disconnected, reason=%d",
+                 MAC2STR(event->mac), event->reason);
+    }
+}
+
+static esp_err_t send_json(httpd_req_t *request, const char *status, cJSON *object)
+{
+    char *json = cJSON_PrintUnformatted(object);
+    if (json == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+    httpd_resp_set_status(request, status);
+    httpd_resp_set_type(request, "application/json; charset=utf-8");
+    httpd_resp_set_hdr(request, "Cache-Control", "no-store");
+    esp_err_t err = httpd_resp_send(request, json, HTTPD_RESP_USE_STRLEN);
+    cJSON_free(json);
+    return err;
+}
+
+static esp_err_t read_json_body(httpd_req_t *request, cJSON **object)
+{
+    if (request->content_len <= 0 || request->content_len > 512) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    char body[513];
+    size_t received = 0;
+    while (received < (size_t)request->content_len) {
+        int count = httpd_req_recv(request, body + received,
+                                   request->content_len - received);
+        if (count <= 0) {
+            return ESP_FAIL;
+        }
+        received += (size_t)count;
+    }
+    body[received] = '\0';
+    *object = cJSON_ParseWithLength(body, received);
+    return *object == NULL ? ESP_ERR_INVALID_ARG : ESP_OK;
+}
+
+static bool json_integer(cJSON *object, const char *name, int *value)
+{
+    cJSON *item = cJSON_GetObjectItemCaseSensitive(object, name);
+    if (!cJSON_IsNumber(item) || item->valuedouble < -2147483648.0 ||
+        item->valuedouble > 2147483647.0 || item->valuedouble != (double)(int)item->valuedouble) {
+        return false;
+    }
+    *value = item->valueint;
+    return true;
+}
+
+static esp_err_t root_handler(httpd_req_t *request)
+{
+    size_t length = (size_t)(root_html_end - root_html_start);
+    httpd_resp_set_type(request, "text/html; charset=utf-8");
+    httpd_resp_set_hdr(request, "Cache-Control", "no-store");
+    return httpd_resp_send(request, root_html_start, length);
+}
+
+static esp_err_t status_handler(httpd_req_t *request)
+{
+    pcf8563_datetime_t datetime = { 0 };
+    bool valid = false;
+    esp_err_t rtc_err = app_clock_get(&datetime, &valid);
+
+    cJSON *response = cJSON_CreateObject();
+    cJSON *date = cJSON_CreateObject();
+    if (response == NULL || date == NULL) {
+        cJSON_Delete(response);
+        cJSON_Delete(date);
+        return ESP_ERR_NO_MEM;
+    }
+    cJSON_AddBoolToObject(response, "rtc_valid", rtc_err == ESP_OK && valid);
+    cJSON_AddStringToObject(response, "ssid", s_ssid);
+    cJSON_AddBoolToObject(response, "secured", s_password[0] != '\0');
+    if (rtc_err == ESP_OK && valid) {
+        cJSON_AddNumberToObject(date, "year", datetime.year);
+        cJSON_AddNumberToObject(date, "month", datetime.month);
+        cJSON_AddNumberToObject(date, "day", datetime.day);
+        cJSON_AddNumberToObject(date, "hour", datetime.hour);
+        cJSON_AddNumberToObject(date, "minute", datetime.minute);
+        cJSON_AddNumberToObject(date, "second", datetime.second);
+    }
+    cJSON_AddItemToObject(response, "datetime", date);
+    esp_err_t err = send_json(request, "200 OK", response);
+    cJSON_Delete(response);
+    return err;
+}
+
+static esp_err_t time_handler(httpd_req_t *request)
+{
+    cJSON *body = NULL;
+    esp_err_t err = read_json_body(request, &body);
+    if (err != ESP_OK) {
+        cJSON *response = cJSON_CreateObject();
+        cJSON_AddStringToObject(response, "error", "invalid JSON body");
+        err = send_json(request, "400 Bad Request", response);
+        cJSON_Delete(response);
+        return err;
+    }
+
+    pcf8563_datetime_t datetime = { 0 };
+    bool fields_valid = json_integer(body, "year", &datetime.year) &&
+                        json_integer(body, "month", &datetime.month) &&
+                        json_integer(body, "day", &datetime.day) &&
+                        json_integer(body, "hour", &datetime.hour) &&
+                        json_integer(body, "minute", &datetime.minute) &&
+                        json_integer(body, "second", &datetime.second) &&
+                        pcf8563_datetime_is_valid(&datetime);
+    cJSON_Delete(body);
+    if (!fields_valid) {
+        cJSON *response = cJSON_CreateObject();
+        cJSON_AddStringToObject(response, "error", "invalid date or time");
+        err = send_json(request, "400 Bad Request", response);
+        cJSON_Delete(response);
+        return err;
+    }
+
+    err = app_clock_set(&datetime);
+    cJSON *response = cJSON_CreateObject();
+    if (err != ESP_OK) {
+        cJSON_AddStringToObject(response, "error", "RTC write failed");
+        esp_err_t response_err = send_json(request, "503 Service Unavailable", response);
+        cJSON_Delete(response);
+        return response_err;
+    }
+    cJSON_AddBoolToObject(response, "ok", true);
+    err = send_json(request, "200 OK", response);
+    cJSON_Delete(response);
+    return err;
+}
+
+static void delayed_restart_task(void *argument)
+{
+    (void)argument;
+    vTaskDelay(pdMS_TO_TICKS(2000));
+    esp_restart();
+    vTaskDelete(NULL);
+}
+
+static esp_err_t ap_handler(httpd_req_t *request)
+{
+    cJSON *body = NULL;
+    esp_err_t err = read_json_body(request, &body);
+    cJSON *response = cJSON_CreateObject();
+    if (err != ESP_OK || body == NULL) {
+        cJSON_AddStringToObject(response, "error", "invalid JSON body");
+        err = send_json(request, "400 Bad Request", response);
+        cJSON_Delete(response);
+        cJSON_Delete(body);
+        return err;
+    }
+
+    cJSON *password_item = cJSON_GetObjectItemCaseSensitive(body, "password");
+    bool valid = cJSON_IsString(password_item) && password_item->valuestring != NULL;
+    size_t password_length = valid ? strlen(password_item->valuestring) : 0;
+    valid = valid && (password_length == 0 ||
+                     (password_length >= 8 && password_length <= SETTINGS_AP_PASSWORD_MAX_BYTES));
+    if (!valid) {
+        cJSON_AddStringToObject(response, "error", "password must be empty or 8-63 bytes");
+        err = send_json(request, "400 Bad Request", response);
+        cJSON_Delete(response);
+        cJSON_Delete(body);
+        return err;
+    }
+
+    char new_password[SETTINGS_AP_PASSWORD_MAX_BYTES + 1];
+    strlcpy(new_password, password_item->valuestring, sizeof(new_password));
+    err = settings_set_ap_password(new_password);
+    cJSON_Delete(body);
+    if (err != ESP_OK) {
+        cJSON_AddStringToObject(response, "error", "failed to save password");
+        esp_err_t response_err = send_json(request, "500 Internal Server Error", response);
+        cJSON_Delete(response);
+        return response_err;
+    }
+    cJSON_AddBoolToObject(response, "ok", true);
+    cJSON_AddStringToObject(response, "message", "saved; AP will restart in 2 seconds");
+    err = send_json(request, "200 OK", response);
+    cJSON_Delete(response);
+    if (err == ESP_OK && !s_restart_pending) {
+        s_restart_pending = true;
+        xTaskCreate(delayed_restart_task, "ap_restart", 2048, NULL, 5, NULL);
+    }
+    return err;
+}
+
+static esp_err_t not_found_handler(httpd_req_t *request, httpd_err_code_t error)
+{
+    (void)error;
+    httpd_resp_set_status(request, "302 Temporary Redirect");
+    httpd_resp_set_hdr(request, "Location", "/");
+    return httpd_resp_send(request, "Redirecting to clock", HTTPD_RESP_USE_STRLEN);
+}
+
+static esp_err_t start_http_server(void)
+{
+    httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+    /* Current sdkconfig reserves three LWIP sockets for HTTPD internals. */
+    config.max_open_sockets = 5;
+    config.lru_purge_enable = true;
+    config.max_uri_handlers = 12;
+    esp_err_t err = httpd_start(&s_http_server, &config);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    const httpd_uri_t root = { .uri = "/", .method = HTTP_GET, .handler = root_handler };
+    const httpd_uri_t status = { .uri = "/api/status", .method = HTTP_GET, .handler = status_handler };
+    const httpd_uri_t time = { .uri = "/api/time", .method = HTTP_POST, .handler = time_handler };
+    const httpd_uri_t ap = { .uri = "/api/ap", .method = HTTP_POST, .handler = ap_handler };
+    httpd_register_uri_handler(s_http_server, &root);
+    httpd_register_uri_handler(s_http_server, &status);
+    httpd_register_uri_handler(s_http_server, &time);
+    httpd_register_uri_handler(s_http_server, &ap);
+    httpd_register_err_handler(s_http_server, HTTPD_404_NOT_FOUND, not_found_handler);
+    return ESP_OK;
+}
+
+static esp_err_t start_wifi(void)
+{
+    uint8_t mac[6];
+    ESP_RETURN_ON_ERROR(esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP), TAG, "read MAC failed");
+    snprintf(s_ssid, sizeof(s_ssid), "QS30-Clock-%02X%02X", mac[4], mac[5]);
+    esp_err_t err = settings_get_ap_password(s_password, sizeof(s_password));
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "could not read AP password: %s; using open AP", esp_err_to_name(err));
+        s_password[0] = '\0';
+    }
+
+    wifi_init_config_t wifi_config = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_RETURN_ON_ERROR(esp_wifi_init(&wifi_config), TAG, "WiFi init failed");
+    ESP_RETURN_ON_ERROR(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
+                                                   wifi_event_handler, NULL), TAG, "event handler failed");
+
+    wifi_config_t ap_config = { 0 };
+    strlcpy((char *)ap_config.ap.ssid, s_ssid, sizeof(ap_config.ap.ssid));
+    strlcpy((char *)ap_config.ap.password, s_password, sizeof(ap_config.ap.password));
+    ap_config.ap.ssid_len = strlen(s_ssid);
+    ap_config.ap.channel = 1;
+    ap_config.ap.max_connection = 4;
+    ap_config.ap.authmode = s_password[0] == '\0' ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA2_PSK;
+    ap_config.ap.pmf_cfg.required = false;
+
+    ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_AP), TAG, "set AP mode failed");
+    ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_AP, &ap_config), TAG, "set AP config failed");
+    ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "start AP failed");
+    ESP_RETURN_ON_ERROR(esp_wifi_set_ps(WIFI_PS_NONE), TAG, "disable WiFi power save failed");
+    ESP_LOGI(TAG, "AP ready: SSID=%s security=%s address=http://192.168.4.1/",
+             s_ssid, s_password[0] == '\0' ? "open" : "WPA2");
+    return ESP_OK;
+}
+
+esp_err_t network_portal_start(void)
+{
+    ESP_RETURN_ON_ERROR(esp_netif_init(), TAG, "netif init failed");
+    ESP_RETURN_ON_ERROR(esp_event_loop_create_default(), TAG, "event loop failed");
+    if (esp_netif_create_default_wifi_ap() == NULL) {
+        return ESP_FAIL;
+    }
+    ESP_RETURN_ON_ERROR(start_wifi(), TAG, "WiFi startup failed");
+
+    esp_netif_t *ap_netif = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+    if (ap_netif != NULL) {
+        esp_netif_dhcps_stop(ap_netif);
+        esp_netif_ip_info_t ip_info = {
+            .ip.addr = ipaddr_addr("192.168.4.1"),
+            .netmask.addr = ipaddr_addr("255.255.255.0"),
+            .gw.addr = ipaddr_addr("192.168.4.1"),
+        };
+        ESP_RETURN_ON_ERROR(esp_netif_set_ip_info(ap_netif, &ip_info), TAG,
+                            "set AP address failed");
+        const char *portal_uri = "http://192.168.4.1/";
+        esp_netif_dhcps_option(ap_netif, ESP_NETIF_OP_SET,
+                               ESP_NETIF_CAPTIVEPORTAL_URI,
+                               (void *)portal_uri, strlen(portal_uri));
+        esp_netif_dhcps_start(ap_netif);
+    }
+
+    ESP_RETURN_ON_ERROR(start_http_server(), TAG, "HTTP server failed");
+    ESP_RETURN_ON_ERROR(dns_server_start(), TAG, "DNS server failed");
+
+    /* Let the Wi-Fi/AP current settle before enabling the high-voltage converter. */
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    app_clock_set_output_enabled(true);
+    return ESP_OK;
+}

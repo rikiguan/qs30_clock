@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>QS30 辉光管时钟</title>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui,-apple-system,"Segoe UI",sans-serif; }
+    body { margin: 0; min-height: 100vh; background: #151515; color: #eee; }
+    main { max-width: 520px; margin: auto; padding: 24px 18px 36px; }
+    h1 { font-size: 1.5rem; margin: 0 0 20px; }
+    section { background: #242424; border-radius: 14px; padding: 18px; margin: 14px 0; }
+    .value { color: #ffd166; font-variant-numeric: tabular-nums; }
+    button, input { width: 100%; box-sizing: border-box; border-radius: 9px; padding: 12px; font-size: 1rem; }
+    button { border: 0; background: #ef8354; color: #171717; font-weight: 700; margin-top: 10px; }
+    input { background: #151515; color: inherit; border: 1px solid #666; }
+    label { display: block; margin-top: 12px; margin-bottom: 6px; }
+    small, #message { color: #bbb; line-height: 1.5; }
+    #message { min-height: 1.5em; margin-top: 16px; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>QS30 辉光管时钟</h1>
+  <section>
+    <div>设备时间：<span id="device-time" class="value">读取中…</span></div>
+    <div>热点：<span id="ssid" class="value">读取中…</span></div>
+    <div>安全：<span id="security" class="value">读取中…</span></div>
+    <button id="sync">一键同步本机时间</button>
+  </section>
+  <section>
+    <label for="password">AP 密码（留空表示开放热点）</label>
+    <input id="password" type="password" maxlength="63" autocomplete="new-password" placeholder="8–63 字节；留空可清除">
+    <small>保存后设备约 2 秒重启，请重新连接新的热点配置。</small>
+    <button id="save-password">保存热点密码</button>
+  </section>
+  <div id="message" role="status"></div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const pad = n => String(n).padStart(2, '0');
+function showMessage(text, error = false) { $('message').textContent = text; $('message').style.color = error ? '#ff8a80' : '#bbb'; }
+async function loadStatus() {
+  try {
+    const r = await fetch('/api/status', { cache: 'no-store' });
+    const s = await r.json();
+    $('ssid').textContent = s.ssid || '未知';
+    $('security').textContent = s.secured ? 'WPA2' : '开放';
+    const d = s.datetime || {};
+    $('device-time').textContent = s.rtc_valid
+      ? `${d.year}-${pad(d.month)}-${pad(d.day)} ${pad(d.hour)}:${pad(d.minute)}:${pad(d.second)}`
+      : '尚未设置或 RTC 不可用';
+  } catch (_) { showMessage('无法读取设备状态', true); }
+}
+$('sync').addEventListener('click', async () => {
+  const now = new Date();
+  const payload = { year: now.getFullYear(), month: now.getMonth() + 1, day: now.getDate(),
+    hour: now.getHours(), minute: now.getMinutes(), second: now.getSeconds() };
+  $('sync').disabled = true; showMessage('正在同步…');
+  try {
+    const r = await fetch('/api/time', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload) });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || 'RTC 写入失败');
+    showMessage('同步成功'); loadStatus();
+  } catch (e) { showMessage(e.message, true); }
+  finally { $('sync').disabled = false; }
+});
+$('save-password').addEventListener('click', async () => {
+  const password = $('password').value;
+  if (password && new TextEncoder().encode(password).length < 8) { showMessage('密码至少需要 8 个字节', true); return; }
+  if (!confirm(password ? '保存这个 AP 密码并重启热点？' : '清除密码并恢复开放热点？')) return;
+  try {
+    const r = await fetch('/api/ap', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({password}) });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || '保存失败');
+    showMessage(data.message || '已保存，设备即将重启');
+  } catch (e) { showMessage(e.message, true); }
+});
+loadStatus();
+</script>
+</body>
+</html>
