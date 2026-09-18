@@ -1,0 +1,4 @@
+{
+    "idf.currentSetup": "/home/fang/esp/v5.4.2/esp-idf",
+    "cmake.sourceDirectory": "/home/fang/workspace/qs30_clock/qs30_clock_esp32_ble"
+}
