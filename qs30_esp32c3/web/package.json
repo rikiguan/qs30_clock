@@ -15,5 +15,9 @@
     "typescript": "^5.7.2",
     "vite": "^5.4.11",
     "vite-plugin-singlefile": "^2.0.3"
+  },
+  "dependencies": {
+    "@types/three": "^0.186.0",
+    "three": "^0.186.1"
   }
 }

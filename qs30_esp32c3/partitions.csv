@@ -1,0 +1,7 @@
+# Name,     Type, SubType, Offset,  Size,     Flags
+# 模组 ESP32-C3-WROOM-02UN4，4MB flash。factory 1MB 默认分区装不下内嵌
+# three.js 的页面，扩到 1984KB（剩余 ~2MB 留空，日后可作 OTA/数据分区）。
+# nvs/phy 偏移与默认 single_app 布局一致，扩容不丢失已保存的配置。
+nvs,      data, nvs,     0x9000,  0x6000,
+phy_init, data, phy,     0xf000,  0x1000,
+factory,  app,  factory, 0x10000, 0x1F0000,

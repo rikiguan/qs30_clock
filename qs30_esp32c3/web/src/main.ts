@@ -1,4 +1,5 @@
 import './style.css'
+import { startGlowScene } from './scene'
 
 /** PCF8563 日期时间字段（firmware: network_portal.c status_handler） */
 interface DeviceDateTime {
@@ -49,6 +50,7 @@ function $<T extends HTMLElement>(id: string): T {
 
 const ui = {
   toast: $<HTMLDivElement>('toast'),
+  glowCanvas: $<HTMLCanvasElement>('glow-canvas'),
   lamp: $<HTMLSpanElement>('lamp-link'),
   lampText: $<HTMLSpanElement>('lamp-text'),
   rtcBadge: $<HTMLSpanElement>('rtc-badge'),
@@ -421,6 +423,27 @@ ui.savePassword.addEventListener('click', async () => {
 })
 
 /* ── 启动 ─────────────────────────────── */
+
+startGlowScene(ui.glowCanvas)
+
+// 辉光管随指针轻微 3D 倾斜，呼应背景视差
+const deck = document.querySelector<HTMLElement>('.tubes')
+if (deck !== null && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  let tiltRaf = 0
+  window.addEventListener(
+    'pointermove',
+    (e) => {
+      if (tiltRaf !== 0) return
+      const x = (e.clientX / window.innerWidth) * 2 - 1
+      const y = (e.clientY / window.innerHeight) * 2 - 1
+      tiltRaf = requestAnimationFrame(() => {
+        tiltRaf = 0
+        deck.style.transform = `perspective(700px) rotateX(${(-y * 5).toFixed(2)}deg) rotateY(${(x * 7).toFixed(2)}deg)`
+      })
+    },
+    { passive: true },
+  )
+}
 
 void pollStatus()
 setInterval(() => void pollStatus(), 1000)

@@ -1,6 +1,6 @@
 # QS30 ESP32-C3 辉光管时钟
 
-这是基于 ESP-IDF 5.4.2 的 ESP32-C3-WROOM-02U 固件，驱动 PCF8563 RTC、4 个辉光管、两路冒号和六级 74HC595，并提供手机 AP 配网、本机时间同步和可选的 Wi-Fi CSI 人体检测。
+这是基于 ESP-IDF 5.4.2 的 ESP32-C3-WROOM-02UN4（4 MB flash）固件，驱动 PCF8563 RTC、4 个辉光管、两路冒号和六级 74HC595，并提供手机 AP 配网、本机时间同步和可选的 Wi-Fi CSI 人体检测。
 
 ## 编译和烧录
 
@@ -27,7 +27,11 @@ npm install
 npm run build   # 生成 main/root.html.gz
 ```
 
-为节省 flash，固件只内嵌 gzip 版（约 8 KiB，比原始版小约 67%），`/` 路由固定带 `Content-Encoding: gzip` 返回；浏览器和强制门户 WebView 都默认发送 `Accept-Encoding: gzip`，直接可用。用 curl 等工具调试时需加 `--compressed` 参数。页面为辉光管复古风格：顶部以 CSS 辉光模拟 QS30 管子实时显示设备时间，"走时校准"面板每秒轮询 `/api/status`，实时显示浏览器时间、设备时间及两者的差值（已按请求往返延迟校正，秒级量化误差 ±0.5 s），并按偏差大小以绿/黄/红提示是否需要同步。
+为节省 flash，固件只内嵌 gzip 版，`/` 路由固定带 `Content-Encoding: gzip` 返回；浏览器和强制门户 WebView 都默认发送 `Accept-Encoding: gzip`，直接可用。用 curl 等工具调试时需加 `--compressed` 参数。页面为辉光管复古风格：顶部以 CSS 辉光模拟 QS30 管子实时显示设备时间，"走时校准"面板每秒轮询 `/api/status`，实时显示浏览器时间、设备时间及两者的差值（已按请求往返延迟校正，秒级量化误差 ±0.5 s），并按偏差大小以绿/黄/红提示是否需要同步。
+
+背景使用 three.js 渲染"辉光尘埃"粒子场景（暖橙粒子上浮闪烁 + 透视地网，随指针视差），tree-shaking 后单文件约 536 KiB、gzip 约 136 KiB。无 WebGL、页面处于 `prefers-reduced-motion` 或后台标签页时自动降级/暂停渲染，实际渲染约 30 fps 以省电。
+
+**分区表**：默认 1 MB app 分区装不下 three.js 版页面，工程改用自定义 `partitions.csv`（factory 扩到 1984 KB，`sdkconfig.defaults` 已设 `CONFIG_PARTITION_TABLE_CUSTOM`）。nvs/phy 偏移不变，扩容不丢失已保存的配置；但烧录时必须连同新分区表一起烧（`idf.py flash` 会自动处理，单独只烧 app 会因超出旧分区大小而失败）。
 
 开发调试可运行 `npm run dev`，Vite 会把 `/api` 代理到 `http://192.168.4.1`（需连接设备热点）。修改网页后必须重新 `npm run build` 再 `idf.py build`，内嵌的 HTML 才会更新。
 
