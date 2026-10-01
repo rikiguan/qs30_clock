@@ -17,6 +17,20 @@ CSI 人体检测默认关闭，网页打开后设置会保存到 NVS。打开检
 
 长按 GPIO9 约 8 秒会清除 AP 密码并重启，RTC 时间不会被清除。GPIO9 是 ESP32-C3 启动绑带引脚，上电或复位时不要按住按键，否则芯片可能进入下载模式。
 
+## 网页控制台（web/）
+
+网页源码在 `web/` 目录，HTML/TS/CSS 分离（TypeScript 严格模式，`npm run typecheck` 检查），使用 Vite 打包为单文件 HTML，gzip 后写入 `main/root.html.gz` 由固件内嵌：
+
+```bash
+cd web
+npm install
+npm run build   # 生成 main/root.html.gz
+```
+
+为节省 flash，固件只内嵌 gzip 版（约 8 KiB，比原始版小约 67%），`/` 路由固定带 `Content-Encoding: gzip` 返回；浏览器和强制门户 WebView 都默认发送 `Accept-Encoding: gzip`，直接可用。用 curl 等工具调试时需加 `--compressed` 参数。页面为辉光管复古风格：顶部以 CSS 辉光模拟 QS30 管子实时显示设备时间，"走时校准"面板每秒轮询 `/api/status`，实时显示浏览器时间、设备时间及两者的差值（已按请求往返延迟校正，秒级量化误差 ±0.5 s），并按偏差大小以绿/黄/红提示是否需要同步。
+
+开发调试可运行 `npm run dev`，Vite 会把 `/api` 代理到 `http://192.168.4.1`（需连接设备热点）。修改网页后必须重新 `npm run build` 再 `idf.py build`，内嵌的 HTML 才会更新。
+
 ## 硬件接口
 
 | GPIO | 功能 |

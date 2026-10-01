@@ -20,8 +20,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
-extern const char root_html_start[] asm("_binary_root_html_start");
-extern const char root_html_end[] asm("_binary_root_html_end");
+extern const char root_html_gz_start[] asm("_binary_root_html_gz_start");
+extern const char root_html_gz_end[] asm("_binary_root_html_gz_end");
 
 static const char *TAG = "portal";
 static char s_ssid[33];
@@ -136,10 +136,13 @@ static bool json_integer(cJSON *object, const char *name, int *value)
 
 static esp_err_t root_handler(httpd_req_t *request)
 {
-    size_t length = (size_t)(root_html_end - root_html_start);
+    /* The console is embedded gzip-only to keep the flash footprint small;
+     * browsers and captive-portal WebViews all send Accept-Encoding: gzip. */
+    size_t length = (size_t)(root_html_gz_end - root_html_gz_start);
     httpd_resp_set_type(request, "text/html; charset=utf-8");
+    httpd_resp_set_hdr(request, "Content-Encoding", "gzip");
     httpd_resp_set_hdr(request, "Cache-Control", "no-store");
-    return httpd_resp_send(request, root_html_start, length);
+    return httpd_resp_send(request, root_html_gz_start, length);
 }
 
 static esp_err_t status_handler(httpd_req_t *request)

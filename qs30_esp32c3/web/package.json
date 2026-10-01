@@ -1,0 +1,19 @@
+{
+  "name": "qs30-web",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "QS-30 辉光管时钟配置页（TypeScript），构建产物写入 main/root.html.gz 供固件内嵌",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build && tsx scripts/emit-firmware-assets.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vite": "^5.4.11",
+    "vite-plugin-singlefile": "^2.0.3"
+  }
+}

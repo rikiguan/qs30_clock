@@ -20,5 +20,5 @@ idf_component_register(
         json
         lwip
         nvs_flash
-    EMBED_TXTFILES "root.html"
+    EMBED_FILES "root.html.gz"
 )

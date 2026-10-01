@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="theme-color" content="#0c0a07" />
+    <title>QS-30 辉光管时钟 · 控制台</title>
+  </head>
+  <body>
+    <main class="console">
+      <header class="masthead">
+        <div class="brand">
+          <span class="brand-mark">QS·30</span>
+          <div class="brand-text">
+            <h1>辉光管时钟 控制台</h1>
+            <span class="brand-sub">NIXIE TUBE CLOCK // CONFIG PORTAL</span>
+          </div>
+        </div>
+        <div class="lamp-box">
+          <span class="lamp" id="lamp-link"></span>
+          <span id="lamp-text">···</span>
+        </div>
+      </header>
+
+      <section class="panel deck">
+        <div class="panel-head">
+          <h2>设备时间</h2>
+          <span class="badge" id="rtc-badge">读取中…</span>
+        </div>
+        <div class="tubes" aria-label="设备时间 HH:MM">
+          <div class="tube"><span class="tube-digit" id="tube-h1">–</span></div>
+          <div class="tube"><span class="tube-digit" id="tube-h2">–</span></div>
+          <span class="tube-colon" id="tube-colon">:</span>
+          <div class="tube"><span class="tube-digit" id="tube-m1">–</span></div>
+          <div class="tube"><span class="tube-digit" id="tube-m2">–</span></div>
+        </div>
+        <div class="deck-meta">
+          <span class="chip" id="chip-ssid">AP · --</span>
+          <span class="chip" id="chip-sec">--</span>
+          <span class="chip" id="chip-sta">--</span>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>01 · 走时校准</h2>
+          <span class="panel-note">REALTIME COMPARE</span>
+        </div>
+        <div class="clock-grid">
+          <div class="clock-cell">
+            <span class="clock-label">浏览器时间</span>
+            <span class="clock-value" id="local-time">--:--:--</span>
+          </div>
+          <div class="clock-cell">
+            <span class="clock-label">设备时间</span>
+            <span class="clock-value" id="device-time">--:--:--</span>
+          </div>
+          <div class="clock-cell drift">
+            <span class="clock-label">走时偏差</span>
+            <span class="clock-value drift-value" id="drift-value">—</span>
+            <span class="clock-sub" id="drift-note">等待读取设备时间…</span>
+          </div>
+        </div>
+        <button class="btn btn-primary" id="sync">⟳ 一键同步本机时间</button>
+        <p class="hint">
+          设备 RTC 为秒级精度，偏差已按请求往返延迟校正，仍含 ±0.5 s 量化误差；同步成功后偏差会立即回落。
+        </p>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>02 · 显示控制</h2>
+          <span class="panel-note">DISPLAY</span>
+        </div>
+        <div class="field">
+          <label class="field-label" for="effect">辉光管特效</label>
+          <select id="effect">
+            <option value="0">关闭特效</option>
+            <option value="1">防中毒巡检</option>
+            <option value="2">逐位漫游</option>
+            <option value="3">数字滚动</option>
+          </select>
+        </div>
+        <button class="btn" id="save-effect">应用特效</button>
+
+        <div class="sub-sec">
+          <p class="sub-title">显示测试</p>
+          <div class="digits">
+            <input id="digit-0" type="number" min="0" max="9" value="0" aria-label="第一位" />
+            <input id="digit-1" type="number" min="0" max="9" value="0" aria-label="第二位" />
+            <input id="digit-2" type="number" min="0" max="9" value="0" aria-label="第三位" />
+            <input id="digit-3" type="number" min="0" max="9" value="0" aria-label="第四位" />
+          </div>
+          <label class="toggle" for="test-colon">
+            <span class="switch"><input id="test-colon" type="checkbox" /><span class="knob"></span></span>
+            <span>测试时点亮冒号</span>
+          </label>
+          <button class="btn btn-primary" id="show-test">显示设置的数字</button>
+          <div class="btn-row">
+            <button class="btn" id="self-test">自检 0–9</button>
+            <button class="btn" id="normal-display">恢复正常显示</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>03 · 人体感应</h2>
+          <span class="panel-note">CSI PRESENCE</span>
+        </div>
+        <label class="toggle" for="csi-enabled">
+          <span class="switch"><input id="csi-enabled" type="checkbox" /><span class="knob"></span></span>
+          <span>启用 CSI 人体检测，仅有人时开灯</span>
+        </label>
+        <p class="state-line">人体状态：<span class="value" id="presence">读取中…</span></p>
+        <p class="hint">开启后需要接收到 Wi-Fi 数据进行校准；没有 CSI 数据时保持熄灭。</p>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>04 · 外部链路</h2>
+          <span class="panel-note">STATION</span>
+        </div>
+        <div class="field">
+          <label class="field-label" for="sta-ssid">外部 Wi-Fi（CSI 信号源，可留空使用 AP-only）</label>
+          <input id="sta-ssid" type="text" maxlength="32" autocomplete="off" placeholder="路由器 SSID；留空清除配置" />
+        </div>
+        <div class="field">
+          <label class="field-label" for="sta-password">外部 Wi-Fi 密码</label>
+          <input id="sta-password" type="password" maxlength="63" autocomplete="new-password" placeholder="开放网络留空" />
+        </div>
+        <p class="state-line">外部 Wi-Fi 状态：<span class="value" id="sta-status">读取中…</span></p>
+        <p class="hint">保存后设备约 2 秒重启。设备 AP 始终用于网页配置；配置外部 Wi-Fi 后，CSI 只使用该路由器链路。</p>
+        <button class="btn btn-primary" id="save-sta">保存外部 Wi-Fi</button>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>05 · 热点安全</h2>
+          <span class="panel-note">SOFTAP</span>
+        </div>
+        <div class="field">
+          <label class="field-label" for="password">AP 密码（留空表示开放热点）</label>
+          <input id="password" type="password" maxlength="63" autocomplete="new-password" placeholder="8–63 字节；留空可清除" />
+        </div>
+        <p class="hint">保存后设备约 2 秒重启，请重新连接新的热点配置。</p>
+        <button class="btn" id="save-password">保存热点密码</button>
+      </section>
+
+      <footer>QS-30 · NIXIE CLOCK CONSOLE · 192.168.4.1</footer>
+    </main>
+    <div class="toast" id="toast" role="status"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
