@@ -74,6 +74,10 @@ esp_err_t display_init(void)
         return ESP_ERR_NO_MEM;
     }
 
+    /* Preset output latches before switching pins to output mode. */
+    gpio_set_level(BOARD_HVEN_GPIO, BOARD_HVEN_INACTIVE_LEVEL);
+    gpio_set_level(BOARD_595_OE_GPIO, BOARD_595_OE_DISABLED_LEVEL);
+
     gpio_config_t config = {
         .pin_bit_mask = (1ULL << BOARD_595_DATA_GPIO) |
                         (1ULL << BOARD_595_CLOCK_GPIO) |
@@ -84,12 +88,26 @@ esp_err_t display_init(void)
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type = GPIO_INTR_DISABLE,
     };
+    gpio_config_t config_1 = {
+        .pin_bit_mask =(1ULL << BOARD_595_OE_GPIO),
+        .mode = GPIO_MODE_OUTPUT_OD,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+
     esp_err_t err = gpio_config(&config);
     if (err != ESP_OK) {
         return err;
     }
 
+    err = gpio_config(&config_1);
+    if (err != ESP_OK) {
+        return err;
+    }
+
     gpio_set_level(BOARD_HVEN_GPIO, BOARD_HVEN_INACTIVE_LEVEL);
+    gpio_set_level(BOARD_595_OE_GPIO, BOARD_595_OE_DISABLED_LEVEL);
     gpio_set_level(BOARD_595_DATA_GPIO, 0);
     gpio_set_level(BOARD_595_CLOCK_GPIO, 0);
     gpio_set_level(BOARD_595_LATCH_GPIO, 0);
@@ -101,6 +119,8 @@ void display_set_high_voltage(bool enabled)
 {
     gpio_set_level(BOARD_HVEN_GPIO,
                    enabled ? BOARD_HVEN_ACTIVE_LEVEL : BOARD_HVEN_INACTIVE_LEVEL);
+    gpio_set_level(BOARD_595_OE_GPIO,enabled ? BOARD_595_OE_ENABLED_LEVEL : BOARD_595_OE_DISABLED_LEVEL);
+
 }
 
 void display_blank(void)

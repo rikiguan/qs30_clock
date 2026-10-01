@@ -12,6 +12,14 @@
 #define BOARD_595_DATA_GPIO      GPIO_NUM_5
 #define BOARD_595_CLOCK_GPIO     GPIO_NUM_6
 #define BOARD_595_LATCH_GPIO     GPIO_NUM_7
+#define BOARD_595_OE_GPIO        GPIO_NUM_1
+#define BOARD_595_OE_DISABLED_LEVEL 1
+#define BOARD_595_OE_ENABLED_LEVEL  0
+
+/* Active-high board status LED; on means the AP and portal are ready. */
+#define BOARD_STATUS_LED_GPIO    GPIO_NUM_0
+#define BOARD_STATUS_LED_ON_LEVEL 1
+#define BOARD_STATUS_LED_OFF_LEVEL 0
 
 /* The button is active low. GPIO9 is also an ESP32-C3 strapping pin. */
 #define BOARD_BUTTON_GPIO        GPIO_NUM_9
@@ -20,4 +28,3 @@
 #define BOARD_HVEN_GPIO          GPIO_NUM_10
 #define BOARD_HVEN_ACTIVE_LEVEL  1
 #define BOARD_HVEN_INACTIVE_LEVEL (!BOARD_HVEN_ACTIVE_LEVEL)
-

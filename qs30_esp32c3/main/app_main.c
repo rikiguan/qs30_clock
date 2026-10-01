@@ -3,6 +3,8 @@
 #include "display.h"
 #include "esp_log.h"
 #include "esp_err.h"
+#include "driver/gpio.h"
+#include "board_config.h"
 #include "nvs_flash.h"
 #include "network_portal.h"
 
@@ -17,6 +19,17 @@ void app_main(void)
         err = nvs_flash_init();
     }
     ESP_ERROR_CHECK(err);
+
+    gpio_set_level(BOARD_STATUS_LED_GPIO, BOARD_STATUS_LED_OFF_LEVEL);
+    gpio_config_t led_config = {
+        .pin_bit_mask = 1ULL << BOARD_STATUS_LED_GPIO,
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    ESP_ERROR_CHECK(gpio_config(&led_config));
+    gpio_set_level(BOARD_STATUS_LED_GPIO, BOARD_STATUS_LED_OFF_LEVEL);
 
     /* display_init() makes HV inactive before any 595 update or RTC access. */
     ESP_ERROR_CHECK(display_init());
@@ -34,5 +47,8 @@ void app_main(void)
     err = network_portal_start();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "network portal did not start: %s", esp_err_to_name(err));
+    } else {
+        gpio_set_level(BOARD_STATUS_LED_GPIO, BOARD_STATUS_LED_ON_LEVEL);
+        ESP_LOGI(TAG, "status LED on; AP portal ready");
     }
 }
