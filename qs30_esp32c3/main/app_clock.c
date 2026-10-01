@@ -1,10 +1,17 @@
 #include "app_clock.h"
 
+#include <string.h>
+
 #include "display.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "settings.h"
+
+#define CLOCK_POLL_MS 250
+#define DISPLAY_TASK_MS 50
+#define EFFECT_FRAME_MS 100
+#define SELF_TEST_FRAME_MS 350
 
 static const char *TAG = "clock";
 static bool s_rtc_initialized;
@@ -18,7 +25,18 @@ static volatile app_clock_display_mode_t s_display_mode = APP_CLOCK_DISPLAY_NORM
 static volatile bool s_test_colon;
 static uint8_t s_test_digits[4];
 static uint8_t s_self_test_digit;
-static uint8_t s_effect_step;
+static TickType_t s_self_test_frame_tick;
+static pcf8563_datetime_t s_display_datetime;
+static uint8_t s_clock_digits[4];
+static bool s_have_clock_digits;
+static uint8_t s_effect_from[4];
+static uint8_t s_effect_to[4];
+static bool s_effect_animation_active;
+static TickType_t s_effect_frame_tick;
+static uint8_t s_effect_frame;
+static uint8_t s_rendered_digits[4];
+static bool s_rendered_colon;
+static bool s_rendered_valid;
 
 static bool output_should_be_enabled(void)
 {
@@ -38,6 +56,8 @@ static void apply_output_state(void)
 static void show_invalid_time(void)
 {
     s_rtc_valid = false;
+    s_effect_animation_active = false;
+    s_have_clock_digits = false;
     if (s_display_mode == APP_CLOCK_DISPLAY_TEST) {
         display_set_digits(s_test_digits, s_test_colon);
         apply_output_state();
@@ -49,41 +69,114 @@ static void show_invalid_time(void)
     } else {
         display_set_high_voltage(false);
         display_blank();
+        s_rendered_valid = false;
     }
 }
 
-static void show_datetime(const pcf8563_datetime_t *datetime)
+static void write_digits_if_changed(const uint8_t digits[4], bool colon_on)
 {
+    if (!s_rendered_valid || memcmp(digits, s_rendered_digits, 4) != 0 ||
+        colon_on != s_rendered_colon) {
+        display_set_digits(digits, colon_on);
+        memcpy(s_rendered_digits, digits, sizeof(s_rendered_digits));
+        s_rendered_colon = colon_on;
+        s_rendered_valid = true;
+    }
+}
+
+static void update_clock_time(const pcf8563_datetime_t *datetime)
+{
+    uint8_t digits[4] = {
+        (uint8_t)(datetime->hour / 10), (uint8_t)(datetime->hour % 10),
+        (uint8_t)(datetime->minute / 10), (uint8_t)(datetime->minute % 10),
+    };
+
+    if (s_display_mode == APP_CLOCK_DISPLAY_NORMAL && s_effect_enabled &&
+        s_effect != APP_CLOCK_EFFECT_NONE && s_have_clock_digits &&
+        memcmp(s_clock_digits, digits, sizeof(digits)) != 0) {
+        memcpy(s_effect_from, s_clock_digits, sizeof(s_effect_from));
+        memcpy(s_effect_to, digits, sizeof(s_effect_to));
+        s_effect_animation_active = true;
+        s_effect_frame = UINT8_MAX;
+        s_effect_frame_tick = xTaskGetTickCount();
+    }
+
+    memcpy(s_clock_digits, digits, sizeof(s_clock_digits));
+    s_have_clock_digits = true;
+    s_display_datetime = *datetime;
     s_rtc_valid = true;
+}
+
+static void render_effect_frame(TickType_t now)
+{
+    uint32_t elapsed_ms = (uint32_t)(now - s_effect_frame_tick) * portTICK_PERIOD_MS;
+    uint8_t frame = elapsed_ms / EFFECT_FRAME_MS;
+    uint8_t digits[4];
+    uint8_t frame_count;
+
+    switch (s_effect) {
+    case APP_CLOCK_EFFECT_ANTI_POISON:
+        frame_count = 10;
+        if (frame < frame_count) {
+            for (int i = 0; i < 4; ++i) digits[i] = frame;
+        }
+        break;
+    case APP_CLOCK_EFFECT_NIGHT_WALK:
+        frame_count = 4;
+        if (frame < frame_count) {
+            for (int i = 0; i < 4; ++i) {
+                digits[i] = i <= frame ? s_effect_to[i] : s_effect_from[i];
+            }
+        }
+        break;
+    case APP_CLOCK_EFFECT_SLOT_MACHINE:
+        frame_count = 6;
+        if (frame < frame_count) {
+            for (int i = 0; i < 4; ++i) {
+                digits[i] = (uint8_t)((frame * (i * 2U + 3U) + i * 5U) % 10U);
+            }
+        }
+        break;
+    default:
+        frame_count = 0;
+        break;
+    }
+
+    if (frame >= frame_count) {
+        s_effect_animation_active = false;
+        memcpy(digits, s_clock_digits, sizeof(digits));
+        write_digits_if_changed(digits, (s_display_datetime.second % 2) == 0);
+    } else {
+        s_effect_frame = frame;
+        write_digits_if_changed(digits, (s_display_datetime.second % 2) == 0);
+    }
+}
+
+static void render_display(TickType_t now)
+{
     if (s_display_mode == APP_CLOCK_DISPLAY_TEST) {
-        display_set_digits(s_test_digits, s_test_colon);
-    } else if (s_display_mode == APP_CLOCK_DISPLAY_SELF_TEST) {
+        write_digits_if_changed(s_test_digits, s_test_colon);
+        apply_output_state();
+        return;
+    }
+    if (s_display_mode == APP_CLOCK_DISPLAY_SELF_TEST) {
         const uint8_t digits[4] = { s_self_test_digit, s_self_test_digit,
                                     s_self_test_digit, s_self_test_digit };
-        display_set_digits(digits, true);
-    } else if (!s_effect_enabled || s_effect == APP_CLOCK_EFFECT_NONE) {
-        display_set_time(datetime->hour, datetime->minute, (datetime->second % 2) == 0);
-    } else {
-        const uint8_t clock_digits[4] = {
-            (uint8_t)(datetime->hour / 10), (uint8_t)(datetime->hour % 10),
-            (uint8_t)(datetime->minute / 10), (uint8_t)(datetime->minute % 10),
-        };
-        uint8_t effect_digits[4];
-        if (s_effect == APP_CLOCK_EFFECT_ANTI_POISON) {
-            for (int i = 0; i < 4; ++i) {
-                effect_digits[i] = s_effect_step % 10;
-            }
-        } else if (s_effect == APP_CLOCK_EFFECT_NIGHT_WALK) {
-            for (int i = 0; i < 4; ++i) {
-                effect_digits[i] = (uint8_t)((clock_digits[i] + s_effect_step + i) % 10);
-            }
-        } else {
-            effect_digits[0] = (uint8_t)((s_effect_step * 3U) % 10U);
-            effect_digits[1] = (uint8_t)((s_effect_step * 5U + 2U) % 10U);
-            effect_digits[2] = (uint8_t)((s_effect_step * 7U + 4U) % 10U);
-            effect_digits[3] = (uint8_t)((s_effect_step * 9U + 6U) % 10U);
+        write_digits_if_changed(digits, true);
+        apply_output_state();
+        return;
+    }
+    if (!s_rtc_valid) {
+        return;
+    }
+    if (s_effect_animation_active) {
+        uint8_t current_frame = (uint32_t)(now - s_effect_frame_tick) * portTICK_PERIOD_MS /
+                                EFFECT_FRAME_MS;
+        if (current_frame != s_effect_frame || s_effect_frame_tick == now) {
+            render_effect_frame(now);
         }
-        display_set_digits(effect_digits, (datetime->second % 2) == 0);
+    } else {
+        write_digits_if_changed(s_clock_digits, (s_display_datetime.second % 2) == 0);
     }
     apply_output_state();
 }
@@ -92,34 +185,43 @@ static void clock_task(void *argument)
 {
     (void)argument;
     bool previously_healthy = false;
+    TickType_t last_clock_poll = 0;
 
     while (true) {
-        pcf8563_datetime_t datetime;
-        bool valid = false;
-        esp_err_t err = pcf8563_get_datetime(&datetime, &valid);
-        if (err == ESP_OK && valid) {
-            show_datetime(&datetime);
-            if (!previously_healthy) {
-                ESP_LOGI(TAG, "RTC time is valid; display and high voltage enabled");
+        TickType_t now = xTaskGetTickCount();
+        if (last_clock_poll == 0 || (now - last_clock_poll) >= pdMS_TO_TICKS(CLOCK_POLL_MS)) {
+            pcf8563_datetime_t datetime;
+            bool valid = false;
+            esp_err_t err = pcf8563_get_datetime(&datetime, &valid);
+            if (err == ESP_OK && valid) {
+                update_clock_time(&datetime);
+                if (!previously_healthy) {
+                    ESP_LOGI(TAG, "RTC time is valid; display and high voltage enabled");
+                }
+                previously_healthy = true;
+            } else {
+                show_invalid_time();
+                if (previously_healthy) {
+                    ESP_LOGW(TAG, "RTC unavailable or invalid: %s", esp_err_to_name(err));
+                }
+                previously_healthy = false;
             }
-            previously_healthy = true;
-        } else {
-            show_invalid_time();
-            if (previously_healthy) {
-                ESP_LOGW(TAG, "RTC unavailable or invalid: %s", esp_err_to_name(err));
-            }
-            previously_healthy = false;
+            last_clock_poll = now;
         }
-        if (s_display_mode == APP_CLOCK_DISPLAY_SELF_TEST) {
+
+        now = xTaskGetTickCount();
+        if (s_display_mode == APP_CLOCK_DISPLAY_SELF_TEST &&
+            (now - s_self_test_frame_tick) >= pdMS_TO_TICKS(SELF_TEST_FRAME_MS)) {
+            s_self_test_frame_tick = now;
             if (++s_self_test_digit >= 10) {
                 s_self_test_digit = 0;
                 s_display_mode = APP_CLOCK_DISPLAY_NORMAL;
+                s_effect_animation_active = false;
                 ESP_LOGI(TAG, "display self-test complete");
             }
-        } else if (s_effect_enabled) {
-            ++s_effect_step;
         }
-        vTaskDelay(pdMS_TO_TICKS(250));
+        render_display(now);
+        vTaskDelay(pdMS_TO_TICKS(DISPLAY_TASK_MS));
     }
 }
 
@@ -170,7 +272,7 @@ void app_clock_set_effect(app_clock_effect_t effect, bool enabled)
     }
     s_effect = effect;
     s_effect_enabled = enabled && effect != APP_CLOCK_EFFECT_NONE;
-    s_effect_step = 0;
+    s_effect_animation_active = false;
     apply_output_state();
 }
 
@@ -189,6 +291,7 @@ void app_clock_set_test_mode(bool enabled, const uint8_t digits[4], bool colon_o
             s_test_digits[i] = digits[i];
         }
         s_test_colon = colon_on;
+        s_effect_animation_active = false;
         s_display_mode = APP_CLOCK_DISPLAY_TEST;
         apply_output_state();
     } else if (!enabled && s_display_mode != APP_CLOCK_DISPLAY_NORMAL) {
@@ -213,6 +316,8 @@ bool app_clock_get_test_mode(uint8_t digits[4], bool *colon_on)
 esp_err_t app_clock_start_self_test(void)
 {
     s_self_test_digit = 0;
+    s_self_test_frame_tick = xTaskGetTickCount();
+    s_effect_animation_active = false;
     s_display_mode = APP_CLOCK_DISPLAY_SELF_TEST;
     apply_output_state();
     return ESP_OK;
@@ -241,7 +346,7 @@ esp_err_t app_clock_set(const pcf8563_datetime_t *datetime)
     }
     esp_err_t err = pcf8563_set_datetime(datetime);
     if (err == ESP_OK) {
-        show_datetime(datetime);
+        update_clock_time(datetime);
         ESP_LOGI(TAG, "RTC synchronized: %04d-%02d-%02d %02d:%02d:%02d",
                  datetime->year, datetime->month, datetime->day,
                  datetime->hour, datetime->minute, datetime->second);
