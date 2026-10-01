@@ -7,6 +7,7 @@
 #define SETTINGS_NAMESPACE "qs30"
 #define SETTINGS_PASSWORD_KEY "ap_pass"
 #define SETTINGS_CSI_PRESENCE_KEY "csi_presence"
+#define SETTINGS_DISPLAY_EFFECT_KEY "display_effect"
 #define SETTINGS_STA_SSID_KEY "sta_ssid"
 #define SETTINGS_STA_PASSWORD_KEY "sta_pass"
 
@@ -107,6 +108,53 @@ esp_err_t settings_set_csi_presence_enabled(bool enabled)
         return err;
     }
     err = nvs_set_u8(handle, SETTINGS_CSI_PRESENCE_KEY, enabled ? 1 : 0);
+    if (err == ESP_OK) {
+        err = nvs_commit(handle);
+    }
+    nvs_close(handle);
+    return err;
+}
+
+esp_err_t settings_get_display_effect(uint8_t *effect, bool *enabled)
+{
+    if (effect == NULL || enabled == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *effect = 0;
+    *enabled = false;
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(SETTINGS_NAMESPACE, NVS_READONLY, &handle);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        return ESP_OK;
+    }
+    if (err != ESP_OK) {
+        return err;
+    }
+    uint8_t value = 0;
+    err = nvs_get_u8(handle, SETTINGS_DISPLAY_EFFECT_KEY, &value);
+    nvs_close(handle);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        return ESP_OK;
+    }
+    if (err == ESP_OK) {
+        *enabled = (value & 1U) != 0;
+        *effect = (uint8_t)(value >> 1);
+    }
+    return err;
+}
+
+esp_err_t settings_set_display_effect(uint8_t effect, bool enabled)
+{
+    if (effect > 3) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(SETTINGS_NAMESPACE, NVS_READWRITE, &handle);
+    if (err != ESP_OK) {
+        return err;
+    }
+    uint8_t value = (uint8_t)((effect << 1) | (enabled ? 1U : 0U));
+    err = nvs_set_u8(handle, SETTINGS_DISPLAY_EFFECT_KEY, value);
     if (err == ESP_OK) {
         err = nvs_commit(handle);
     }

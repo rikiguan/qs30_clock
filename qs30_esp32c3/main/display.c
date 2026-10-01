@@ -133,15 +133,17 @@ void display_blank(void)
     }
 }
 
-void display_set_time(int hour, int minute, bool colon_on)
+void display_set_digits(const uint8_t digits[4], bool colon_on)
 {
-    if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || s_mutex == NULL) {
+    if (digits == NULL || s_mutex == NULL) {
         return;
     }
 
-    const int digits[4] = { hour / 10, hour % 10, minute / 10, minute % 10 };
     uint8_t registers[SHIFT_REGISTER_COUNT] = { 0 };
     for (int tube = 0; tube < 4; ++tube) {
+        if (digits[tube] > 9) {
+            return;
+        }
         set_output(registers, s_digit_map[tube][digits[tube]]);
     }
     if (colon_on) {
@@ -153,4 +155,16 @@ void display_set_time(int hour, int minute, bool colon_on)
     xSemaphoreTake(s_mutex, portMAX_DELAY);
     shift_and_latch(registers);
     xSemaphoreGive(s_mutex);
+}
+
+void display_set_time(int hour, int minute, bool colon_on)
+{
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+        return;
+    }
+    const uint8_t digits[4] = {
+        (uint8_t)(hour / 10), (uint8_t)(hour % 10),
+        (uint8_t)(minute / 10), (uint8_t)(minute % 10),
+    };
+    display_set_digits(digits, colon_on);
 }

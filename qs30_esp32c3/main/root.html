@@ -11,12 +11,14 @@
     h1 { font-size: 1.5rem; margin: 0 0 20px; }
     section { background: #242424; border-radius: 14px; padding: 18px; margin: 14px 0; }
     .value { color: #ffd166; font-variant-numeric: tabular-nums; }
-    button, input { width: 100%; box-sizing: border-box; border-radius: 9px; padding: 12px; font-size: 1rem; }
+    button, input, select { width: 100%; box-sizing: border-box; border-radius: 9px; padding: 12px; font-size: 1rem; }
     button { border: 0; background: #ef8354; color: #171717; font-weight: 700; margin-top: 10px; }
     input { background: #151515; color: inherit; border: 1px solid #666; }
+    select { background: #151515; color: inherit; border: 1px solid #666; }
     label { display: block; margin-top: 12px; margin-bottom: 6px; }
     .toggle-row { display: flex; align-items: center; gap: 10px; cursor: pointer; }
     .toggle-row input { width: auto; margin: 0; accent-color: #ef8354; }
+    .digits { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
     .state { margin-top: 12px; }
     small, #message { color: #bbb; line-height: 1.5; }
     #message { min-height: 1.5em; margin-top: 16px; }
@@ -39,6 +41,32 @@
     <div>热点：<span id="ssid" class="value">读取中…</span></div>
     <div>安全：<span id="security" class="value">读取中…</span></div>
     <button id="sync">一键同步本机时间</button>
+  </section>
+  <section>
+    <label for="effect">辉光管特效</label>
+    <select id="effect">
+      <option value="0">关闭特效</option>
+      <option value="1">防中毒巡检</option>
+      <option value="2">逐位漫游</option>
+      <option value="3">数字滚动</option>
+    </select>
+    <button id="save-effect">应用特效</button>
+  </section>
+  <section>
+    <label>显示测试</label>
+    <div class="digits">
+      <input id="digit-0" type="number" min="0" max="9" value="0" aria-label="第一位">
+      <input id="digit-1" type="number" min="0" max="9" value="0" aria-label="第二位">
+      <input id="digit-2" type="number" min="0" max="9" value="0" aria-label="第三位">
+      <input id="digit-3" type="number" min="0" max="9" value="0" aria-label="第四位">
+    </div>
+    <label class="toggle-row" for="test-colon">
+      <input id="test-colon" type="checkbox">
+      <span>测试时点亮冒号</span>
+    </label>
+    <button id="show-test">显示设置的数字</button>
+    <button id="self-test">自检 0–9</button>
+    <button id="normal-display">恢复正常显示</button>
   </section>
   <section>
     <label class="toggle-row" for="csi-enabled">
@@ -84,6 +112,15 @@ function updatePresenceStatus(s) {
     $('presence').textContent = s.person_present ? '有人' : '无人';
   }
 }
+function updateDisplayStatus(s) {
+  if (document.activeElement !== $('effect')) $('effect').value = String(s.effect || 0);
+  const digits = s.test_digits || [];
+  digits.forEach((digit, i) => {
+    const input = $(`digit-${i}`);
+    if (document.activeElement !== input) input.value = digit;
+  });
+  $('test-colon').checked = !!s.test_colon;
+}
 async function loadStatus() {
   try {
     const r = await fetch('/api/status', { cache: 'no-store' });
@@ -92,12 +129,50 @@ async function loadStatus() {
     $('security').textContent = s.secured ? 'WPA2' : '开放';
     updateStaStatus(s);
     updatePresenceStatus(s);
+    updateDisplayStatus(s);
     const d = s.datetime || {};
     $('device-time').textContent = s.rtc_valid
       ? `${d.year}-${pad(d.month)}-${pad(d.day)} ${pad(d.hour)}:${pad(d.minute)}:${pad(d.second)}`
       : '尚未设置或 RTC 不可用';
   } catch (_) { showMessage('无法读取设备状态', true); }
 }
+$('save-effect').addEventListener('click', async () => {
+  const effect = Number($('effect').value);
+  $('save-effect').disabled = true; showMessage('正在应用特效…');
+  try {
+    const r = await fetch('/api/effect', { method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({effect, enabled: effect !== 0}) });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || '应用失败');
+    showMessage(effect === 0 ? '特效已关闭' : '特效已应用'); loadStatus();
+  } catch (e) { showMessage(e.message, true); }
+  finally { $('save-effect').disabled = false; }
+});
+function testDigits() {
+  return [0, 1, 2, 3].map(i => Number($(`digit-${i}`).value));
+}
+async function setDisplayMode(mode, digits = testDigits()) {
+  const body = {mode};
+  if (mode === 'test') { body.digits = digits; body.colon = $('test-colon').checked; }
+  const r = await fetch('/api/display', { method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body) });
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.error || '显示模式切换失败');
+  return data;
+}
+$('show-test').addEventListener('click', async () => {
+  const digits = testDigits();
+  if (digits.some(d => !Number.isInteger(d) || d < 0 || d > 9)) { showMessage('每位数字必须为 0–9', true); return; }
+  try { await setDisplayMode('test', digits); showMessage('已进入测试模式'); loadStatus(); }
+  catch (e) { showMessage(e.message, true); }
+});
+$('self-test').addEventListener('click', async () => {
+  try { await setDisplayMode('self_test'); showMessage('正在执行 0–9 自检'); }
+  catch (e) { showMessage(e.message, true); }
+});
+$('normal-display').addEventListener('click', async () => {
+  try { await setDisplayMode('normal'); showMessage('已恢复正常显示'); loadStatus(); }
+  catch (e) { showMessage(e.message, true); }
+});
 $('save-sta').addEventListener('click', async () => {
   const ssid = $('sta-ssid').value.trim();
   const password = $('sta-password').value;

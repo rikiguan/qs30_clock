@@ -166,6 +166,20 @@ static esp_err_t status_handler(httpd_req_t *request)
     cJSON_AddBoolToObject(response, "sta_connected", s_sta_connected);
     cJSON_AddStringToObject(response, "sta_ssid", s_sta_ssid);
     cJSON_AddStringToObject(response, "sta_ip", s_sta_ip);
+    cJSON_AddNumberToObject(response, "effect", app_clock_get_effect());
+    cJSON_AddNumberToObject(response, "display_mode", app_clock_get_display_mode());
+    uint8_t test_digits[4] = { 0 };
+    bool test_colon = false;
+    cJSON_AddBoolToObject(response, "test_mode",
+                          app_clock_get_test_mode(test_digits, &test_colon));
+    cJSON *test = cJSON_CreateArray();
+    if (test != NULL) {
+        for (int i = 0; i < 4; ++i) {
+            cJSON_AddItemToArray(test, cJSON_CreateNumber(test_digits[i]));
+        }
+        cJSON_AddItemToObject(response, "test_digits", test);
+    }
+    cJSON_AddBoolToObject(response, "test_colon", test_colon);
     if (rtc_err == ESP_OK && valid) {
         cJSON_AddNumberToObject(date, "year", datetime.year);
         cJSON_AddNumberToObject(date, "month", datetime.month);
@@ -295,6 +309,111 @@ static esp_err_t sta_handler(httpd_req_t *request)
     return err;
 }
 
+static esp_err_t effect_handler(httpd_req_t *request)
+{
+    cJSON *body = NULL;
+    esp_err_t err = read_json_body(request, &body);
+    cJSON *response = cJSON_CreateObject();
+    if (response == NULL) {
+        cJSON_Delete(body);
+        return ESP_ERR_NO_MEM;
+    }
+    cJSON *effect_item = body == NULL ? NULL : cJSON_GetObjectItemCaseSensitive(body, "effect");
+    cJSON *enabled_item = body == NULL ? NULL : cJSON_GetObjectItemCaseSensitive(body, "enabled");
+    int effect = 0;
+    bool enabled = false;
+    bool valid = err == ESP_OK && body != NULL && json_integer(body, "effect", &effect) &&
+                 effect >= APP_CLOCK_EFFECT_NONE && effect <= APP_CLOCK_EFFECT_SLOT_MACHINE &&
+                 cJSON_IsBool(enabled_item);
+    (void)effect_item;
+    if (!valid) {
+        cJSON_AddStringToObject(response, "error", "effect must be 0-3 and enabled must be boolean");
+        err = send_json(request, "400 Bad Request", response);
+        cJSON_Delete(response);
+        cJSON_Delete(body);
+        return err;
+    }
+    enabled = cJSON_IsTrue(enabled_item);
+    cJSON_Delete(body);
+    app_clock_effect_t previous_effect = app_clock_get_effect();
+    app_clock_set_effect((app_clock_effect_t)effect, enabled);
+    err = settings_set_display_effect((uint8_t)effect, enabled);
+    if (err != ESP_OK) {
+        app_clock_set_effect(previous_effect, previous_effect != APP_CLOCK_EFFECT_NONE);
+        cJSON_AddStringToObject(response, "error", "failed to save display effect");
+        esp_err_t response_err = send_json(request, "500 Internal Server Error", response);
+        cJSON_Delete(response);
+        return response_err;
+    }
+    cJSON_AddBoolToObject(response, "ok", true);
+    cJSON_AddNumberToObject(response, "effect", effect);
+    cJSON_AddBoolToObject(response, "enabled", enabled);
+    err = send_json(request, "200 OK", response);
+    cJSON_Delete(response);
+    return err;
+}
+
+static esp_err_t display_handler(httpd_req_t *request)
+{
+    cJSON *body = NULL;
+    esp_err_t err = read_json_body(request, &body);
+    cJSON *response = cJSON_CreateObject();
+    if (response == NULL) {
+        cJSON_Delete(body);
+        return ESP_ERR_NO_MEM;
+    }
+    cJSON *mode_item = body == NULL ? NULL : cJSON_GetObjectItemCaseSensitive(body, "mode");
+    if (err != ESP_OK || body == NULL || !cJSON_IsString(mode_item) || mode_item->valuestring == NULL) {
+        cJSON_AddStringToObject(response, "error", "mode must be normal, test, or self_test");
+        err = send_json(request, "400 Bad Request", response);
+        cJSON_Delete(response);
+        cJSON_Delete(body);
+        return err;
+    }
+
+    if (strcmp(mode_item->valuestring, "normal") == 0) {
+        app_clock_set_test_mode(false, NULL, false);
+    } else if (strcmp(mode_item->valuestring, "self_test") == 0) {
+        app_clock_start_self_test();
+    } else if (strcmp(mode_item->valuestring, "test") == 0) {
+        cJSON *digits_item = cJSON_GetObjectItemCaseSensitive(body, "digits");
+        cJSON *colon_item = cJSON_GetObjectItemCaseSensitive(body, "colon");
+        uint8_t digits[4];
+        if (!cJSON_IsArray(digits_item) || cJSON_GetArraySize(digits_item) != 4 ||
+            !cJSON_IsBool(colon_item)) {
+            cJSON_AddStringToObject(response, "error", "test mode requires four digits and colon");
+            err = send_json(request, "400 Bad Request", response);
+            cJSON_Delete(response);
+            cJSON_Delete(body);
+            return err;
+        }
+        for (int i = 0; i < 4; ++i) {
+            cJSON *digit = cJSON_GetArrayItem(digits_item, i);
+            if (!cJSON_IsNumber(digit) || digit->valuedouble < 0 || digit->valuedouble > 9 ||
+                digit->valuedouble != (double)digit->valueint) {
+                cJSON_AddStringToObject(response, "error", "digits must be integers from 0 to 9");
+                err = send_json(request, "400 Bad Request", response);
+                cJSON_Delete(response);
+                cJSON_Delete(body);
+                return err;
+            }
+            digits[i] = (uint8_t)digit->valueint;
+        }
+        app_clock_set_test_mode(true, digits, cJSON_IsTrue(colon_item));
+    } else {
+        cJSON_AddStringToObject(response, "error", "mode must be normal, test, or self_test");
+        err = send_json(request, "400 Bad Request", response);
+        cJSON_Delete(response);
+        cJSON_Delete(body);
+        return err;
+    }
+    cJSON_Delete(body);
+    cJSON_AddBoolToObject(response, "ok", true);
+    err = send_json(request, "200 OK", response);
+    cJSON_Delete(response);
+    return err;
+}
+
 static esp_err_t time_handler(httpd_req_t *request)
 {
     cJSON *body = NULL;
@@ -417,12 +536,16 @@ static esp_err_t start_http_server(void)
     const httpd_uri_t status = { .uri = "/api/status", .method = HTTP_GET, .handler = status_handler };
     const httpd_uri_t csi = { .uri = "/api/csi", .method = HTTP_POST, .handler = csi_handler };
     const httpd_uri_t sta = { .uri = "/api/sta", .method = HTTP_POST, .handler = sta_handler };
+    const httpd_uri_t effect = { .uri = "/api/effect", .method = HTTP_POST, .handler = effect_handler };
+    const httpd_uri_t display = { .uri = "/api/display", .method = HTTP_POST, .handler = display_handler };
     const httpd_uri_t time = { .uri = "/api/time", .method = HTTP_POST, .handler = time_handler };
     const httpd_uri_t ap = { .uri = "/api/ap", .method = HTTP_POST, .handler = ap_handler };
     httpd_register_uri_handler(s_http_server, &root);
     httpd_register_uri_handler(s_http_server, &status);
     httpd_register_uri_handler(s_http_server, &csi);
     httpd_register_uri_handler(s_http_server, &sta);
+    httpd_register_uri_handler(s_http_server, &effect);
+    httpd_register_uri_handler(s_http_server, &display);
     httpd_register_uri_handler(s_http_server, &time);
     httpd_register_uri_handler(s_http_server, &ap);
     httpd_register_err_handler(s_http_server, HTTPD_404_NOT_FOUND, not_found_handler);

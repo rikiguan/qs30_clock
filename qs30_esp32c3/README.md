@@ -37,8 +37,10 @@ CSI 人体检测默认关闭，网页打开后设置会保存到 NVS。打开检
 - `POST /api/ap`：发送 `{password}`；空字符串清除密码，8–63 字节字符串启用 WPA2。
 - `POST /api/sta`：发送 `{ssid,password}`；SSID 为空清除外部 Wi-Fi 并切换 AP-only，密码为空表示开放网络，保存后重启应用新模式。
 - `POST /api/csi`：发送 `{enabled:true}` 或 `{enabled:false}`，运行时切换并保存 CSI 人体检测。
+- `POST /api/effect`：发送 `{effect:0-3,enabled:true|false}`；`1` 为防中毒巡检，`2` 为逐位漫游，`3` 为数字滚动，设置会保存。
+- `POST /api/display`：发送 `{mode:"test",digits:[0,1,2,3],colon:true}` 手动显示四位数字；`{mode:"self_test"}` 执行 0–9 自检；`{mode:"normal"}` 恢复时钟显示。
 
-RTC 无效、I²C 通信失败或时间写入失败时，显示清空并关闭高压。CSI 检测开启但尚未校准、没有收到数据或判定无人时也会关闭高压。固件不连接外部 Wi‑Fi，也不使用 NTP；网页发送的是手机当前本地时间。
+RTC 无效、I²C 通信失败或时间写入失败时，正常显示会清空并关闭高压；测试模式和自检模式可用于无 RTC 时检查辉光管。CSI 检测开启但尚未校准、没有收到数据或判定无人时也会关闭高压。固件不使用 NTP；网页发送的是手机当前本地时间。
 
 ## 安全上电顺序
 
