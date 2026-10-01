@@ -7,18 +7,34 @@
 
 static const char *TAG = "clock";
 static bool s_rtc_initialized;
-static bool s_output_enabled;
+static volatile bool s_output_enabled;
+static volatile bool s_presence_enabled;
+static volatile bool s_person_present;
+static volatile bool s_rtc_valid;
+
+static bool output_should_be_enabled(void)
+{
+    return s_rtc_valid && s_output_enabled &&
+           (!s_presence_enabled || s_person_present);
+}
+
+static void apply_output_state(void)
+{
+    display_set_high_voltage(output_should_be_enabled());
+}
 
 static void show_invalid_time(void)
 {
+    s_rtc_valid = false;
     display_set_high_voltage(false);
     display_blank();
 }
 
 static void show_datetime(const pcf8563_datetime_t *datetime)
 {
+    s_rtc_valid = true;
     display_set_time(datetime->hour, datetime->minute, (datetime->second % 2) == 0);
-    display_set_high_voltage(s_output_enabled);
+    apply_output_state();
 }
 
 static void clock_task(void *argument)
@@ -66,9 +82,19 @@ esp_err_t app_clock_start(void)
 void app_clock_set_output_enabled(bool enabled)
 {
     s_output_enabled = enabled;
-    if (!enabled) {
-        display_set_high_voltage(false);
-    }
+    apply_output_state();
+}
+
+void app_clock_set_presence_enabled(bool enabled)
+{
+    s_presence_enabled = enabled;
+    apply_output_state();
+}
+
+void app_clock_set_person_present(bool present)
+{
+    s_person_present = present;
+    apply_output_state();
 }
 
 esp_err_t app_clock_get(pcf8563_datetime_t *datetime, bool *valid)

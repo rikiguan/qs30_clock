@@ -15,6 +15,9 @@
     button { border: 0; background: #ef8354; color: #171717; font-weight: 700; margin-top: 10px; }
     input { background: #151515; color: inherit; border: 1px solid #666; }
     label { display: block; margin-top: 12px; margin-bottom: 6px; }
+    .toggle-row { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+    .toggle-row input { width: auto; margin: 0; accent-color: #ef8354; }
+    .state { margin-top: 12px; }
     small, #message { color: #bbb; line-height: 1.5; }
     #message { min-height: 1.5em; margin-top: 16px; }
   </style>
@@ -23,10 +26,27 @@
 <main>
   <h1>QS30 辉光管时钟</h1>
   <section>
+    <label for="sta-ssid">外部 Wi-Fi（CSI 信号源，可留空使用 AP-only）</label>
+    <input id="sta-ssid" type="text" maxlength="32" autocomplete="off" placeholder="路由器 SSID；留空清除配置">
+    <label for="sta-password">外部 Wi-Fi 密码</label>
+    <input id="sta-password" type="password" maxlength="63" autocomplete="new-password" placeholder="开放网络留空">
+    <div class="state">外部 Wi-Fi 状态：<span id="sta-status" class="value">读取中…</span></div>
+    <small>保存后设备约 2 秒重启。设备 AP 始终用于网页配置；配置外部 Wi-Fi 后，CSI 只使用该路由器链路。</small>
+    <button id="save-sta">保存外部 Wi-Fi</button>
+  </section>
+  <section>
     <div>设备时间：<span id="device-time" class="value">读取中…</span></div>
     <div>热点：<span id="ssid" class="value">读取中…</span></div>
     <div>安全：<span id="security" class="value">读取中…</span></div>
     <button id="sync">一键同步本机时间</button>
+  </section>
+  <section>
+    <label class="toggle-row" for="csi-enabled">
+      <input id="csi-enabled" type="checkbox">
+      <span>启用 CSI 人体检测，仅有人时开灯</span>
+    </label>
+    <div class="state">人体状态：<span id="presence" class="value">读取中…</span></div>
+    <small>开启后需要接收到 Wi-Fi 数据进行校准；没有 CSI 数据时保持熄灭。</small>
   </section>
   <section>
     <label for="password">AP 密码（留空表示开放热点）</label>
@@ -40,18 +60,76 @@
 const $ = id => document.getElementById(id);
 const pad = n => String(n).padStart(2, '0');
 function showMessage(text, error = false) { $('message').textContent = text; $('message').style.color = error ? '#ff8a80' : '#bbb'; }
+function updateStaStatus(s) {
+  if (document.activeElement !== $('sta-ssid')) $('sta-ssid').value = s.sta_ssid || '';
+  if (!s.sta_configured) {
+    $('sta-status').textContent = 'AP-only，未配置外部 Wi-Fi';
+  } else if (s.sta_connected) {
+    $('sta-status').textContent = s.sta_ip ? `已连接，IP ${s.sta_ip}` : '已连接，等待 IP';
+  } else {
+    $('sta-status').textContent = '正在连接或尚未连接';
+  }
+}
+function updatePresenceStatus(s) {
+  $('csi-enabled').checked = !!s.csi_enabled;
+  if (!s.csi_enabled) {
+    $('presence').textContent = '检测未启用';
+  } else if (!s.sta_configured) {
+    $('presence').textContent = '等待配置外部 Wi-Fi';
+  } else if (!s.sta_connected) {
+    $('presence').textContent = '等待外部 Wi-Fi 连接';
+  } else if (!s.csi_ready) {
+    $('presence').textContent = '正在校准或等待 CSI 数据';
+  } else {
+    $('presence').textContent = s.person_present ? '有人' : '无人';
+  }
+}
 async function loadStatus() {
   try {
     const r = await fetch('/api/status', { cache: 'no-store' });
     const s = await r.json();
     $('ssid').textContent = s.ssid || '未知';
     $('security').textContent = s.secured ? 'WPA2' : '开放';
+    updateStaStatus(s);
+    updatePresenceStatus(s);
     const d = s.datetime || {};
     $('device-time').textContent = s.rtc_valid
       ? `${d.year}-${pad(d.month)}-${pad(d.day)} ${pad(d.hour)}:${pad(d.minute)}:${pad(d.second)}`
       : '尚未设置或 RTC 不可用';
   } catch (_) { showMessage('无法读取设备状态', true); }
 }
+$('save-sta').addEventListener('click', async () => {
+  const ssid = $('sta-ssid').value.trim();
+  const password = $('sta-password').value;
+  if (ssid && password && new TextEncoder().encode(password).length < 8) {
+    showMessage('外部 Wi-Fi 密码至少需要 8 个字节', true); return;
+  }
+  if (!confirm(ssid ? '保存外部 Wi-Fi 并重启设备？' : '清除外部 Wi-Fi 配置并切换到 AP-only？')) return;
+  $('save-sta').disabled = true; showMessage('正在保存外部 Wi-Fi…');
+  try {
+    const r = await fetch('/api/sta', { method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ssid, password}) });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || '保存失败');
+    showMessage(data.message || '已保存，设备即将重启');
+  } catch (e) { showMessage(e.message, true); $('save-sta').disabled = false; }
+});
+$('csi-enabled').addEventListener('change', async () => {
+  const enabled = $('csi-enabled').checked;
+  $('csi-enabled').disabled = true;
+  showMessage(enabled ? '正在启用 CSI…' : '正在关闭 CSI…');
+  try {
+    const r = await fetch('/api/csi', { method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({enabled}) });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || '保存失败');
+    showMessage(enabled ? 'CSI 人体检测已启用' : 'CSI 人体检测已关闭');
+    loadStatus();
+  } catch (e) {
+    $('csi-enabled').checked = !enabled;
+    showMessage(e.message, true);
+  } finally { $('csi-enabled').disabled = false; }
+});
 $('sync').addEventListener('click', async () => {
   const now = new Date();
   const payload = { year: now.getFullYear(), month: now.getMonth() + 1, day: now.getDate(),
@@ -77,6 +155,7 @@ $('save-password').addEventListener('click', async () => {
   } catch (e) { showMessage(e.message, true); }
 });
 loadStatus();
+setInterval(loadStatus, 2000);
 </script>
 </body>
 </html>
