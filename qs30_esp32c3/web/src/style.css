@@ -552,118 +552,6 @@ select:focus {
     inset 0 0 8px rgba(255, 158, 61, 0.1);
 }
 
-/* ── Wi-Fi 扫描列表 ───────────────────── */
-
-.btn-scan {
-  margin-top: 8px;
-  padding: 9px 14px;
-  font-size: 0.85rem;
-}
-
-.scan-list {
-  margin-top: 8px;
-  border: 1px solid var(--edge-soft);
-  border-radius: 9px;
-  background: rgba(0, 0, 0, 0.28);
-  max-height: 216px;
-  overflow-y: auto;
-}
-
-.scan-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  padding: 10px 12px;
-  border: 0;
-  border-bottom: 1px solid var(--edge-soft);
-  background: transparent;
-  color: var(--ink);
-  font-family: var(--mono);
-  font-size: 0.88rem;
-  text-align: left;
-  cursor: pointer;
-  transition: background 0.12s;
-}
-
-.scan-row:last-child {
-  border-bottom: 0;
-}
-
-.scan-row:hover {
-  background: rgba(255, 158, 61, 0.08);
-}
-
-.scan-row:focus-visible {
-  outline: 2px solid var(--glow);
-  outline-offset: -2px;
-}
-
-.scan-row.selected {
-  background: rgba(255, 158, 61, 0.14);
-  box-shadow: inset 2px 0 0 var(--glow);
-}
-
-.scan-ssid {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.scan-meta {
-  flex: none;
-  font-size: 0.7rem;
-  color: var(--ink-dim);
-  white-space: nowrap;
-}
-
-.scan-empty {
-  margin: 0;
-  padding: 12px;
-  font-size: 0.8rem;
-  color: var(--ink-faint);
-}
-
-/* 信号强度柱：按 rssi 分档点亮 */
-.rssi {
-  display: inline-flex;
-  align-items: flex-end;
-  gap: 2px;
-  width: 18px;
-  height: 14px;
-  flex: none;
-}
-
-.rssi i {
-  width: 3px;
-  border-radius: 1px;
-  background: #4a3b24;
-}
-
-.rssi i:nth-child(1) { height: 4px; }
-.rssi i:nth-child(2) { height: 7px; }
-.rssi i:nth-child(3) { height: 10px; }
-.rssi i:nth-child(4) { height: 13px; }
-
-.rssi.great i {
-  background: var(--green);
-  box-shadow: 0 0 6px rgba(147, 217, 130, 0.45);
-}
-
-.rssi.good i:nth-child(-n + 3) {
-  background: var(--green);
-}
-
-.rssi.fair i:nth-child(-n + 2) {
-  background: var(--amber);
-}
-
-.rssi.weak i:nth-child(-n + 1) {
-  background: var(--red);
-}
-
 /* ── 特效时长调节 ─────────────────────── */
 
 .effect-tune {
@@ -745,17 +633,6 @@ select:focus {
   letter-spacing: 0.16em;
   text-transform: uppercase;
   color: var(--ink-faint);
-}
-
-.state-line {
-  margin: 12px 0 0;
-  font-size: 0.85rem;
-  color: var(--ink-dim);
-}
-
-.state-line .value {
-  font-family: var(--mono);
-  color: var(--amber);
 }
 
 .hint {

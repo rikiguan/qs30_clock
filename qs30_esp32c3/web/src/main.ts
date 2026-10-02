@@ -19,13 +19,6 @@ interface StatusPayload {
   datetime?: DeviceDateTime
   ssid: string
   secured: boolean
-  csi_enabled: boolean
-  person_present: boolean
-  csi_ready: boolean
-  sta_configured: boolean
-  sta_connected: boolean
-  sta_ssid: string
-  sta_ip: string
   effect: number
   /** 各特效播放时长（毫秒），下标对应特效编号，0 号为关闭特效、恒为 0 */
   effect_durations?: number[]
@@ -40,18 +33,6 @@ interface ApiResult {
   enabled?: boolean
   effect?: number
   message?: string
-  error?: string
-}
-
-/** GET /api/scan 的返回结构（firmware: network_portal.c scan_handler） */
-interface ScanAp {
-  ssid: string
-  rssi: number
-  auth: boolean
-}
-
-interface ScanPayload {
-  aps?: ScanAp[]
   error?: string
 }
 
@@ -72,18 +53,11 @@ const ui = {
   tubeCanvas: $<HTMLCanvasElement>('tube-canvas'),
   chipSsid: $<HTMLSpanElement>('chip-ssid'),
   chipSec: $<HTMLSpanElement>('chip-sec'),
-  chipSta: $<HTMLSpanElement>('chip-sta'),
   localTime: $<HTMLSpanElement>('local-time'),
   deviceTime: $<HTMLSpanElement>('device-time'),
   driftValue: $<HTMLSpanElement>('drift-value'),
   driftNote: $<HTMLSpanElement>('drift-note'),
   sync: $<HTMLButtonElement>('sync'),
-  staSsid: $<HTMLInputElement>('sta-ssid'),
-  scan: $<HTMLButtonElement>('scan-wifi'),
-  scanList: $<HTMLDivElement>('scan-list'),
-  staPassword: $<HTMLInputElement>('sta-password'),
-  staStatus: $<HTMLSpanElement>('sta-status'),
-  saveSta: $<HTMLButtonElement>('save-sta'),
   effect: $<HTMLSelectElement>('effect'),
   saveEffect: $<HTMLButtonElement>('save-effect'),
   effectDurations: [
@@ -113,8 +87,6 @@ const ui = {
   selfTest: $<HTMLButtonElement>('self-test'),
   offDisplay: $<HTMLButtonElement>('off-display'),
   normalDisplay: $<HTMLButtonElement>('normal-display'),
-  csiEnabled: $<HTMLInputElement>('csi-enabled'),
-  presence: $<HTMLSpanElement>('presence'),
   password: $<HTMLInputElement>('password'),
   savePassword: $<HTMLButtonElement>('save-password'),
 }
@@ -177,44 +149,6 @@ function renderLocalClock(): void {
 }
 setInterval(renderLocalClock, 250)
 
-/** 用户改过 SSID 输入框后，轮询不再覆盖其未保存的编辑 */
-let staSsidTouched = false
-
-function updateStaStatus(s: StatusPayload): void {
-  if (!staSsidTouched && document.activeElement !== ui.staSsid) ui.staSsid.value = s.sta_ssid || ''
-  let text: string
-  if (!s.sta_configured) {
-    text = 'AP-only · 未配置外部 Wi-Fi'
-  } else if (s.sta_connected) {
-    text = s.sta_ip ? `已连接 · ${s.sta_ip}` : '已连接 · 等待 IP'
-  } else {
-    text = '正在连接或尚未连接'
-  }
-  ui.staStatus.textContent = text
-  ui.chipSta.textContent = !s.sta_configured
-    ? 'STA · AP-only'
-    : s.sta_connected
-      ? 'STA · 已连接'
-      : 'STA · 未连接'
-}
-
-function updatePresenceStatus(s: StatusPayload): void {
-  ui.csiEnabled.checked = !!s.csi_enabled
-  let text: string
-  if (!s.csi_enabled) {
-    text = '检测未启用'
-  } else if (!s.sta_configured) {
-    text = '等待配置外部 Wi-Fi'
-  } else if (!s.sta_connected) {
-    text = '等待外部 Wi-Fi 连接'
-  } else if (!s.csi_ready) {
-    text = '正在校准或等待 CSI 数据'
-  } else {
-    text = s.person_present ? '有人' : '无人'
-  }
-  ui.presence.textContent = text
-}
-
 function updateDisplayStatus(s: StatusPayload): void {
   if (document.activeElement !== ui.effect) ui.effect.value = String(s.effect || 0)
   const durations = s.effect_durations || []
@@ -276,8 +210,6 @@ async function pollStatus(): Promise<void> {
 
   ui.chipSsid.textContent = `AP · ${s.ssid || '未知'}`
   ui.chipSec.textContent = s.secured ? 'WPA2 加密' : '开放热点'
-  updateStaStatus(s)
-  updatePresenceStatus(s)
   updateDisplayStatus(s)
 }
 
@@ -450,157 +382,6 @@ ui.normalDisplay.addEventListener('click', async () => {
     void pollStatus()
   } catch (e) {
     showMessage(e instanceof Error ? e.message : '显示模式切换失败', true)
-  }
-})
-
-/* ── 外部 Wi-Fi 扫描 ─────────────────────
- * GET /api/scan 由固件扫描周围 AP（约 2 秒，期间会暂停 STA 自动重连），
- * 返回按信号强度排序、同名去重后的列表。 */
-
-let scanBusy = false
-let autoScanDone = false
-
-function rssiClass(rssi: number): string {
-  if (rssi >= -55) return 'great'
-  if (rssi >= -67) return 'good'
-  if (rssi >= -78) return 'fair'
-  return 'weak'
-}
-
-function markSelectedScanRow(): void {
-  const current = ui.staSsid.value.trim()
-  ui.scanList.querySelectorAll<HTMLButtonElement>('.scan-row').forEach((row) => {
-    row.classList.toggle('selected', row.dataset.ssid === current)
-  })
-}
-
-function renderScanList(aps: ScanAp[]): void {
-  const list = ui.scanList
-  list.textContent = ''
-  if (aps.length === 0) {
-    const empty = document.createElement('p')
-    empty.className = 'scan-empty'
-    empty.textContent = '未发现网络，可手动输入 SSID'
-    list.appendChild(empty)
-  }
-  for (const ap of aps) {
-    const row = document.createElement('button')
-    row.type = 'button'
-    row.className = 'scan-row'
-    row.dataset.ssid = ap.ssid
-
-    const bars = document.createElement('span')
-    bars.className = `rssi ${rssiClass(ap.rssi)}`
-    bars.append(...Array.from({ length: 4 }, () => document.createElement('i')))
-
-    const name = document.createElement('span')
-    name.className = 'scan-ssid'
-    name.textContent = ap.ssid
-
-    const meta = document.createElement('span')
-    meta.className = 'scan-meta'
-    meta.textContent = `${ap.auth ? '加密' : '开放'} · ${ap.rssi} dBm`
-
-    row.append(bars, name, meta)
-    row.addEventListener('click', () => {
-      ui.staSsid.value = ap.ssid
-      staSsidTouched = true
-      markSelectedScanRow()
-      ui.staPassword.focus()
-    })
-    list.appendChild(row)
-  }
-  list.hidden = false
-  markSelectedScanRow()
-}
-
-async function runScan(): Promise<void> {
-  if (scanBusy) return
-  scanBusy = true
-  ui.scan.disabled = true
-  const label = ui.scan.textContent
-  ui.scan.textContent = '正在扫描…（约 2 秒）'
-  try {
-    const controller = new AbortController()
-    const timer = window.setTimeout(() => controller.abort(), 20000)
-    const r = await fetch('/api/scan', { cache: 'no-store', signal: controller.signal })
-    clearTimeout(timer)
-    const data = (await r.json()) as ScanPayload
-    if (!r.ok) throw new Error(data.error || '扫描失败')
-    renderScanList(data.aps ?? [])
-    showMessage(`发现 ${data.aps?.length ?? 0} 个网络，点击列表填入 SSID`)
-  } catch (e) {
-    const aborted = e instanceof DOMException && e.name === 'AbortError'
-    showMessage(
-      aborted ? '扫描超时，请重试或手动输入 SSID' :
-      e instanceof Error ? e.message : '扫描失败，可手动输入 SSID',
-      true,
-    )
-  } finally {
-    scanBusy = false
-    ui.scan.disabled = false
-    ui.scan.textContent = label ?? '⟳ 扫描周围网络'
-  }
-}
-
-ui.scan.addEventListener('click', () => void runScan())
-
-// 第一次聚焦 SSID 输入框时自动扫描一次
-ui.staSsid.addEventListener('focus', () => {
-  if (autoScanDone) return
-  autoScanDone = true
-  void runScan()
-})
-ui.staSsid.addEventListener('input', () => {
-  staSsidTouched = true
-  markSelectedScanRow()
-})
-
-ui.saveSta.addEventListener('click', async () => {
-  const ssid = ui.staSsid.value.trim()
-  const password = ui.staPassword.value
-  if (ssid && password && new TextEncoder().encode(password).length < 8) {
-    showMessage('外部 Wi-Fi 密码至少需要 8 个字节', true)
-    return
-  }
-  if (!confirm(ssid ? '保存外部 Wi-Fi 并重启设备？' : '清除外部 Wi-Fi 配置并切换到 AP-only？')) return
-  ui.saveSta.disabled = true
-  showMessage('正在保存外部 Wi-Fi…')
-  try {
-    const r = await fetch('/api/sta', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ssid, password }),
-    })
-    const data = (await r.json()) as ApiResult
-    if (!r.ok) throw new Error(data.error || '保存失败')
-    showMessage(data.message || '已保存，设备即将重启')
-    staSsidTouched = false
-  } catch (e) {
-    showMessage(e instanceof Error ? e.message : '保存失败', true)
-    ui.saveSta.disabled = false
-  }
-})
-
-ui.csiEnabled.addEventListener('change', async () => {
-  const enabled = ui.csiEnabled.checked
-  ui.csiEnabled.disabled = true
-  showMessage(enabled ? '正在启用 CSI…' : '正在关闭 CSI…')
-  try {
-    const r = await fetch('/api/csi', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enabled }),
-    })
-    const data = (await r.json()) as ApiResult
-    if (!r.ok) throw new Error(data.error || '保存失败')
-    showMessage(enabled ? 'CSI 人体检测已启用' : 'CSI 人体检测已关闭')
-    void pollStatus()
-  } catch (e) {
-    ui.csiEnabled.checked = !enabled
-    showMessage(e instanceof Error ? e.message : '保存失败', true)
-  } finally {
-    ui.csiEnabled.disabled = false
   }
 })
 

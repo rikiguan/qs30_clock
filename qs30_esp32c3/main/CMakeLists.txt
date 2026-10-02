@@ -3,7 +3,6 @@ idf_component_register(
         "app_main.c"
         "app_clock.c"
         "button.c"
-        "csi_presence.c"
         "display.c"
         "dns_server.c"
         "network_portal.c"

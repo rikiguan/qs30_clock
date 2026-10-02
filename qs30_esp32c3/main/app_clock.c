@@ -17,8 +17,6 @@
 static const char *TAG = "clock";
 static bool s_rtc_initialized;
 static volatile bool s_output_enabled;
-static volatile bool s_presence_enabled;
-static volatile bool s_person_present;
 static volatile bool s_rtc_valid;
 static volatile app_clock_effect_t s_effect = APP_CLOCK_EFFECT_NONE;
 static volatile bool s_effect_enabled;
@@ -45,8 +43,7 @@ static bool s_rendered_valid;
 
 static bool output_should_be_enabled(void)
 {
-    return s_rtc_valid && s_output_enabled &&
-           (!s_presence_enabled || s_person_present);
+    return s_rtc_valid && s_output_enabled;
 }
 
 static uint8_t effect_frame_count(app_clock_effect_t effect)
@@ -306,18 +303,6 @@ esp_err_t app_clock_start(void)
 void app_clock_set_output_enabled(bool enabled)
 {
     s_output_enabled = enabled;
-    apply_output_state();
-}
-
-void app_clock_set_presence_enabled(bool enabled)
-{
-    s_presence_enabled = enabled;
-    apply_output_state();
-}
-
-void app_clock_set_person_present(bool present)
-{
-    s_person_present = present;
     apply_output_state();
 }
 

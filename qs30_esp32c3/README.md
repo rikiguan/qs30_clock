@@ -1,6 +1,6 @@
 # QS30 ESP32-C3 辉光管时钟
 
-这是基于 ESP-IDF 5.4.2 的 ESP32-C3-WROOM-02UN4（4 MB flash）固件，驱动 PCF8563 RTC、4 个辉光管、两路冒号和六级 74HC595，并提供手机 AP 配网、本机时间同步和可选的 Wi-Fi CSI 人体检测。
+这是基于 ESP-IDF 5.4.2 的 ESP32-C3-WROOM-02UN4（4 MB flash）固件，驱动 PCF8563 RTC、4 个辉光管、两路冒号和六级 74HC595，并提供手机 AP 配网和本机时间同步。
 
 ## 编译和烧录
 
@@ -11,11 +11,7 @@ idf.py build
 idf.py -p /dev/ttyACM0 flash monitor
 ```
 
-首次启动会建立开放热点 `QS30-Clock-XXXX`（XXXX 是 SoftAP MAC 的最后两字节），手机连接后访问 [http://192.168.4.1/](http://192.168.4.1/)。网页可同步手机当前本地时间、设置 AP 密码、配置外部 Wi-Fi 并打开或关闭 CSI 人体检测。外部 Wi-Fi 留空时设备工作在 AP-only 模式；填写外部 Wi-Fi 后设备工作在 APSTA 模式，AP 仍保留用于网页配置，STA 连接外部路由器。密码为空表示开放热点，非空密码必须为 8–63 字节；保存 Wi-Fi 配置或 AP 密码后设备约 2 秒重启。
-
-CSI 人体检测默认关闭，网页打开后设置会保存到 NVS。打开检测后，固件先收集 CSI 数据建立环境基线，只有检测到信号变化才开启高压和辉光管；没有 CSI 数据或检测超时会关闭高压。AP-only 模式没有外部 CSI 信号源，CSI 状态会保持等待外部 Wi-Fi；APSTA 模式下只使用外部路由器 BSSID 的 CSI 数据，不使用设备 AP 或手机连接设备 AP 的流量。检测效果还会受房间布局、信道和天线位置影响。
-
-CSI 检测先用 30 个样本平均建立基线，并对运行中的子载波做短时平滑；metric 达到活动阈值（默认 100）并连续收到 5 个样本视为有人，低于清除阈值（默认 35）持续约 8 秒后判定无人。校准完成后还会用约 3 秒让环境噪声稳定，无人时持续缓慢跟踪基线。串口标签 `csi` 每秒输出 `CSI sample`，每 5 秒输出 `CSI status`，包含 RSSI、原始幅值、基线、profile/level/metric、样本计数和当前状态；如果 CSI 包被目标路由器 MAC 过滤，还会输出 `CSI filtered`。CSI 状态仍会受路由器流量、房间布局、信道和天线位置影响。
+首次启动会建立开放热点 `QS30-Clock-XXXX`（XXXX 是 SoftAP MAC 的最后两字节），手机连接后访问 [http://192.168.4.1/](http://192.168.4.1/)。网页可同步手机当前本地时间和设置 AP 密码。密码为空表示开放热点，非空密码必须为 8–63 字节；保存 AP 密码后设备约 2 秒重启。
 
 长按 GPIO9 约 8 秒会清除 AP 密码并重启，RTC 时间不会被清除。GPIO9 是 ESP32-C3 启动绑带引脚，上电或复位时不要按住按键，否则芯片可能进入下载模式。
 
@@ -52,16 +48,13 @@ npm run build   # 生成 main/root.html.gz
 
 ## HTTP API
 
-- `GET /api/status`：返回 RTC 有效性、日期时间、设备 AP 信息、外部 Wi-Fi 连接状态、CSI 开关、校准状态和人体状态。
+- `GET /api/status`：返回 RTC 有效性、日期时间和设备 AP 信息。
 - `POST /api/time`：发送 `{year,month,day,hour,minute,second}`，写入并校验 PCF8563。
 - `POST /api/ap`：发送 `{password}`；空字符串清除密码，8–63 字节字符串启用 WPA2。
-- `POST /api/sta`：发送 `{ssid,password}`；SSID 为空清除外部 Wi-Fi 并切换 AP-only，密码为空表示开放网络，保存后重启应用新模式。
-- `GET /api/scan`：扫描周围 AP（约 2 秒），返回按信号强度排序、同名去重后的 `{aps:[{ssid,rssi,auth}]}`；AP-only 模式下会临时切换 APSTA，扫描期间暂停 STA 自动重连。
-- `POST /api/csi`：发送 `{enabled:true}` 或 `{enabled:false}`，运行时切换并保存 CSI 人体检测。
 - `POST /api/effect`：发送 `{effect:0-3,enabled:true|false}`；`1` 为防中毒巡检，`2` 为逐位漫游，`3` 为数字滚动，设置会保存。
 - `POST /api/display`：发送 `{mode:"test",digits:[0,1,2,3],colon:true}` 手动显示四位数字；`{mode:"self_test"}` 执行 0–9 自检；`{mode:"off"}` 关闭辉光管（数码全灭并切断高压）；`{mode:"normal"}` 恢复时钟显示。
 
-RTC 无效、I²C 通信失败或时间写入失败时，正常显示会清空并关闭高压；测试模式和自检模式可用于无 RTC 时检查辉光管。CSI 检测开启但尚未校准、没有收到数据或判定无人时也会关闭高压。固件不使用 NTP；网页发送的是手机当前本地时间。
+RTC 无效、I²C 通信失败或时间写入失败时，正常显示会清空并关闭高压；测试模式和自检模式可用于无 RTC 时检查辉光管。固件不使用 NTP；网页发送的是手机当前本地时间。
 
 ## 安全上电顺序
 

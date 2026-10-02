@@ -25,8 +25,6 @@ typedef enum {
 
 esp_err_t app_clock_start(void);
 void app_clock_set_output_enabled(bool enabled);
-void app_clock_set_presence_enabled(bool enabled);
-void app_clock_set_person_present(bool present);
 void app_clock_set_effect(app_clock_effect_t effect, bool enabled);
 app_clock_effect_t app_clock_get_effect(void);
 bool app_clock_set_effect_duration(app_clock_effect_t effect, uint16_t duration_ms);
