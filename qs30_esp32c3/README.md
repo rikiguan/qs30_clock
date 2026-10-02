@@ -15,6 +15,8 @@ idf.py -p /dev/ttyACM0 flash monitor
 
 CSI 人体检测默认关闭，网页打开后设置会保存到 NVS。打开检测后，固件先收集 CSI 数据建立环境基线，只有检测到信号变化才开启高压和辉光管；没有 CSI 数据或检测超时会关闭高压。AP-only 模式没有外部 CSI 信号源，CSI 状态会保持等待外部 Wi-Fi；APSTA 模式下只使用外部路由器 BSSID 的 CSI 数据，不使用设备 AP 或手机连接设备 AP 的流量。检测效果还会受房间布局、信道和天线位置影响。
 
+串口（标签 `csi`，默认 INFO 级别即可看到）会在打开检测时打印判定阈值，之后持续输出调试信息便于调参：校准阶段逐样本打印进度；校准完成后每个样本打印一行 `sample N: metric=… raw_mean=… sc=… run=…`（限速约 20 行/秒，被抑制的样本数会累计显示为 `(+M hidden)`）；每 5 秒打印一行 `status:` 汇总总样本数、窗口速率、metric 的当前/最小/最大值和人体状态；检测到活动时（最快 2 秒一次）和每 15 秒会 dump 各子载波的原始幅值 `amp[…]:` 与基线 `base[…]:`。metric 达到活动阈值（默认 120）视为有人，低于基线更新阈值（默认 60）时缓慢跟踪基线。调试输出默认开启，可通过 `csi_presence_set_debug(false)` 关闭。
+
 长按 GPIO9 约 8 秒会清除 AP 密码并重启，RTC 时间不会被清除。GPIO9 是 ESP32-C3 启动绑带引脚，上电或复位时不要按住按键，否则芯片可能进入下载模式。
 
 ## 网页控制台（web/）
@@ -29,7 +31,7 @@ npm run build   # 生成 main/root.html.gz
 
 为节省 flash，固件只内嵌 gzip 版，`/` 路由固定带 `Content-Encoding: gzip` 返回；浏览器和强制门户 WebView 都默认发送 `Accept-Encoding: gzip`，直接可用。用 curl 等工具调试时需加 `--compressed` 参数。页面为辉光管复古风格："走时校准"面板每秒轮询 `/api/status`，实时显示浏览器时间、设备时间及两者的差值（已按请求往返延迟校正，秒级量化误差 ±0.5 s），并按偏差大小以绿/黄/红提示是否需要同步。
 
-背景使用 three.js：顶部"设备时间"是一组按实机 QS30 球形泡照片程序化建模的 3D 辉光管——拉丝铝面板开孔安装四只玻璃泡，泡内蜂窝网栅 + 按景深堆叠的数字薄片（未点亮的留残影），中缝两只氖泡作冒号，面板下沿蓝色灯带，随指针视差；全页另有暖橙辉光尘埃粒子。数字换位带过辉动画，无 WebGL、`prefers-reduced-motion` 或后台标签页时自动降级/暂停渲染，实际渲染约 30 fps 以省电。tree-shaking 后单文件约 596 KiB、gzip 约 154 KiB。
+背景使用 three.js：顶部"设备时间"是一组按实机 QS30 球形泡照片程序化建模的 3D 辉光管——整块透明亚克力立板（无开孔）前挂四只玻璃泡，泡内为按景深堆叠的线材数字（TubeGeometry 弯丝，点亮自发光、未点亮呈暗色金属剪影），中缝两只氖泡作冒号，底壳为带倒角的阳极氧化铝合金型材，随指针视差；全页另有暖橙辉光尘埃粒子。数字换位带过辉动画，无 WebGL、`prefers-reduced-motion` 或后台标签页时自动降级/暂停渲染，实际渲染约 30 fps 以省电。tree-shaking 后单文件约 602 KiB、gzip 约 156 KiB。
 
 **分区表**：默认 1 MB app 分区装不下 three.js 版页面，工程改用自定义 `partitions.csv`（factory 扩到 1984 KB，`sdkconfig.defaults` 已设 `CONFIG_PARTITION_TABLE_CUSTOM`）。nvs/phy 偏移不变，扩容不丢失已保存的配置；但烧录时必须连同新分区表一起烧（`idf.py flash` 会自动处理，单独只烧 app 会因超出旧分区大小而失败）。
 

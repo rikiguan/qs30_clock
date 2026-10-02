@@ -1,13 +1,14 @@
 // three.js 立体辉光管时钟，按实机 QS30 球形泡照片建模：
-// 拉丝铝面板开孔安装 4 只球形玻璃泡，泡内蜂窝网栅 + 按景深堆叠的
-// 数字薄片，中缝两只氖泡作冒号，面板下沿蓝色灯带。数字换位带过辉。
+// 透明亚克力整板（无开孔）前挂 4 只球形玻璃泡，泡内是按景深
+// 堆叠的线材数字，中缝两只氖泡作冒号，底壳为阳极氧化铝合金。
 import {
   AdditiveBlending,
   AmbientLight,
   BoxGeometry,
+  BufferGeometry,
   CanvasTexture,
-  CircleGeometry,
   Color,
+  CurvePath,
   CylinderGeometry,
   DirectionalLight,
   DoubleSide,
@@ -15,31 +16,34 @@ import {
   ExtrudeGeometry,
   Group,
   LineBasicMaterial,
+  LineCurve3,
   LineSegments,
   Mesh,
   MeshBasicMaterial,
+  MeshPhysicalMaterial,
   MeshStandardMaterial,
   Path,
   PerspectiveCamera,
   PlaneGeometry,
   PointLight,
   PMREMGenerator,
-  RepeatWrapping,
   Scene,
   ShaderMaterial,
   Shape,
   SphereGeometry,
   SRGBColorSpace,
-  TorusGeometry,
+  TubeGeometry,
+  Vector3,
   WebGLRenderer,
 } from 'three'
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js'
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 
-// The real QS-30 has four nearly touching bulbs across the aluminium face.
-// Keeping the centres close makes the model read as one instrument instead of
-// four floating cards.
-const TUBE_X = [-1.8, -0.6, 0.6, 1.8]
-const GHOST = 0.04
+// The real QS-30 has four bulbs in two pairs with the neon colon between
+// them; the wider middle gap keeps the colon from feeling squeezed.
+const TUBE_X = [-2.05, -0.75, 0.75, 2.05]
+// 点亮时数字丝的自发光强度
+const LIT = 6.5
 
 const GLASS_VERT = /* glsl */ `
 varying vec3 vN;
@@ -86,24 +90,96 @@ function canvasTexture(w: number, h: number, draw: (ctx: CanvasRenderingContext2
   return tex
 }
 
-function makeDigitTexture(text: string): CanvasTexture {
-  return canvasTexture(160, 224, (ctx) => {
-    ctx.font = '600 172px ui-monospace, "SF Mono", Menlo, Consolas, monospace'
-    ctx.textAlign = 'center'
-    ctx.textBaseline = 'middle'
-    // Thin dual strokes read like hot cathode wire instead of a flat font.
-    ctx.shadowColor = 'rgba(255, 72, 12, 0.9)'
-    ctx.strokeStyle = 'rgba(255, 104, 28, 0.95)'
-    ctx.lineWidth = 7
-    ctx.lineJoin = 'round'
-    ctx.lineCap = 'round'
-    ctx.shadowBlur = 22
-    ctx.strokeText(text, 80, 118)
-    ctx.shadowBlur = 0
-    ctx.strokeStyle = '#ffd19a'
-    ctx.lineWidth = 2.2
-    ctx.strokeText(text, 80, 118)
-  })
+// ── 立体线材数字：每只数字由若干条折线弯成金属丝（TubeGeometry）──
+
+function ellipseStroke(cx: number, cy: number, rx: number, ry: number, n = 16): number[][] {
+  const pts: number[][] = []
+  for (let i = 0; i <= n; ++i) {
+    const a = (i / n) * Math.PI * 2 - Math.PI / 2
+    pts.push([cx + Math.cos(a) * rx, cy + Math.sin(a) * ry])
+  }
+  return pts
+}
+
+// 单位字形空间（x/y 约 ±0.5），每个数字是一组折线，经 Catmull-Rom 平滑成弯丝
+const DIGIT_STROKES: number[][][][] = [
+  [ellipseStroke(0, 0, 0.3, 0.44)], // 0
+  [
+    [[-0.14, 0.36], [0.04, 0.3]],
+    [[0.04, 0.3], [0.04, -0.46]],
+  ], // 1
+  [
+    [
+      [-0.26, 0.3], [-0.16, 0.44], [0.04, 0.46], [0.22, 0.36], [0.26, 0.2],
+      [0.18, 0.04], [-0.16, -0.22], [-0.26, -0.36], [-0.12, -0.46], [0.14, -0.46], [0.26, -0.4],
+    ],
+  ], // 2
+  [
+    [
+      [-0.24, 0.44], [0.08, 0.46], [0.24, 0.32], [0.24, 0.14], [0.1, 0.02],
+      [0.26, -0.08], [0.26, -0.3], [0.08, -0.46], [-0.24, -0.44],
+    ],
+  ], // 3
+  [
+    [[0.16, 0.46], [-0.26, -0.08]],
+    [[-0.3, -0.12], [0.3, -0.12]],
+    [[0.18, 0.1], [0.18, -0.46]],
+  ], // 4
+  [
+    [
+      [0.24, 0.44], [-0.18, 0.46], [-0.26, 0.2], [-0.1, 0.08], [0.12, 0.06],
+      [0.24, -0.06], [0.24, -0.28], [0.12, -0.44], [-0.12, -0.46], [-0.26, -0.38],
+    ],
+  ], // 5
+  [
+    [
+      [0.22, 0.42], [0.04, 0.46], [-0.16, 0.38], [-0.26, 0.18], [-0.26, -0.2],
+      [-0.16, -0.4], [0.04, -0.46], [0.2, -0.38], [0.24, -0.22], [0.14, -0.06],
+      [-0.08, -0.12], [-0.24, -0.28],
+    ],
+  ], // 6
+  [[[-0.28, 0.44], [0.26, 0.44], [0.04, -0.12], [-0.04, -0.46]]], // 7
+  [ellipseStroke(0, 0.24, 0.2, 0.22), ellipseStroke(0, -0.22, 0.24, 0.24)], // 8
+  [
+    [
+      [-0.22, -0.42], [-0.04, -0.46], [0.16, -0.38], [0.26, -0.18], [0.26, 0.2],
+      [0.16, 0.38], [-0.04, 0.46], [-0.18, 0.38], [-0.24, 0.22], [-0.12, 0.06],
+      [0.1, 0.12], [0.24, 0.28],
+    ],
+  ], // 9
+]
+
+// 折线按最大段长细分，让弯丝由短直段组成——顺滑但没有样条过冲的歪扭感
+function subdivided(points: number[][], maxLen: number): Vector3[] {
+  const out: Vector3[] = []
+  for (let i = 0; i < points.length - 1; ++i) {
+    const ax = points[i][0] * 0.44
+    const ay = points[i][1] * 0.66
+    const bx = points[i + 1][0] * 0.44
+    const by = points[i + 1][1] * 0.66
+    const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / maxLen))
+    for (let s = 0; s < steps; ++s) {
+      out.push(new Vector3(ax + ((bx - ax) * s) / steps, ay + ((by - ay) * s) / steps, 0))
+    }
+  }
+  const last = points[points.length - 1]
+  out.push(new Vector3(last[0] * 0.44, last[1] * 0.66, 0))
+  return out
+}
+
+function buildDigitGeometry(strokes: number[][][]): BufferGeometry {
+  const parts: BufferGeometry[] = []
+  for (const stroke of strokes) {
+    const pts = subdivided(stroke, 0.12)
+    const path = new CurvePath<Vector3>()
+    for (let i = 0; i < pts.length - 1; ++i) {
+      path.add(new LineCurve3(pts[i], pts[i + 1]))
+    }
+    parts.push(new TubeGeometry(path, pts.length * 2, 0.022, 6, false))
+  }
+  const merged = mergeGeometries(parts)
+  parts.forEach((g) => g.dispose())
+  return merged
 }
 
 function makeGlowTexture(): CanvasTexture {
@@ -114,52 +190,6 @@ function makeGlowTexture(): CanvasTexture {
     g.addColorStop(1, 'rgba(255, 90, 20, 0)')
     ctx.fillStyle = g
     ctx.fillRect(0, 0, 128, 128)
-  })
-}
-
-// 蜂窝网栅：暗色蜂窝孔 + 亮橙网壁，中心更亮，边缘渐隐
-function makeHexTexture(): CanvasTexture {
-  return canvasTexture(512, 512, (ctx) => {
-    const s = 512
-    const base = ctx.createRadialGradient(s / 2, s / 2, 30, s / 2, s / 2, s / 2 - 6)
-    base.addColorStop(0, '#431507')
-    base.addColorStop(0.65, '#260c04')
-    base.addColorStop(1, '#140603')
-    ctx.fillStyle = base
-    ctx.fillRect(0, 0, s, s)
-    const r = 24
-    const dx = r * Math.sqrt(3)
-    ctx.strokeStyle = 'rgba(255, 105, 30, 0.68)'
-    ctx.lineWidth = 2.5
-    for (let row = -1; row * r * 1.5 < s + r; ++row) {
-      for (let col = -1; col * dx < s + dx; ++col) {
-        const cx = col * dx + (row % 2 !== 0 ? dx / 2 : 0)
-        const cy = row * r * 1.5
-        ctx.beginPath()
-        for (let i = 0; i < 6; ++i) {
-          const a = Math.PI / 6 + (i * Math.PI) / 3
-          const x = cx + Math.cos(a) * (r - 2)
-          const y = cy + Math.sin(a) * (r - 2)
-          if (i === 0) ctx.moveTo(x, y)
-          else ctx.lineTo(x, y)
-        }
-        ctx.closePath()
-        ctx.stroke()
-      }
-    }
-    ctx.globalCompositeOperation = 'lighter'
-    const bloom = ctx.createRadialGradient(s / 2, s / 2, 10, s / 2, s / 2, s / 2 - 10)
-    bloom.addColorStop(0, 'rgba(255, 145, 55, 0.38)')
-    bloom.addColorStop(1, 'rgba(255, 110, 30, 0)')
-    ctx.fillStyle = bloom
-    ctx.fillRect(0, 0, s, s)
-    ctx.globalCompositeOperation = 'destination-in'
-    const fade = ctx.createRadialGradient(s / 2, s / 2, s * 0.34, s / 2, s / 2, s / 2 - 2)
-    fade.addColorStop(0, 'rgba(0, 0, 0, 1)')
-    fade.addColorStop(1, 'rgba(0, 0, 0, 0)')
-    ctx.fillStyle = fade
-    ctx.fillRect(0, 0, s, s)
-    ctx.globalCompositeOperation = 'source-over'
   })
 }
 
@@ -175,40 +205,6 @@ function makeStreakTexture(): CanvasTexture {
     ctx.globalAlpha = 0.4
     ctx.fillRect(0, 36, 128, 5)
   })
-}
-
-// 面板下沿向下渐隐的蓝色灯带
-function makeBlueGradient(): CanvasTexture {
-  return canvasTexture(64, 256, (ctx) => {
-    const g = ctx.createLinearGradient(0, 0, 0, 256)
-    g.addColorStop(0, 'rgba(50, 195, 255, 0.75)')
-    g.addColorStop(0.32, 'rgba(30, 125, 255, 0.26)')
-    g.addColorStop(1, 'rgba(40, 110, 255, 0)')
-    ctx.fillStyle = g
-    ctx.fillRect(0, 0, 64, 256)
-  })
-}
-
-// 拉丝铝：底色 + 大量水平细划痕
-function makeBrushedTexture(): CanvasTexture {
-  const tex = canvasTexture(512, 256, (ctx) => {
-    ctx.fillStyle = '#aeb2b8'
-    ctx.fillRect(0, 0, 512, 256)
-    for (let i = 0; i < 700; ++i) {
-      const y = Math.random() * 256
-      const light = Math.random() > 0.5
-      ctx.strokeStyle = light
-        ? `rgba(255, 255, 255, ${0.02 + Math.random() * 0.05})`
-        : `rgba(30, 32, 38, ${0.015 + Math.random() * 0.04})`
-      ctx.lineWidth = 0.5 + Math.random() * 1.2
-      ctx.beginPath()
-      ctx.moveTo(0, y)
-      ctx.lineTo(512, y + (Math.random() - 0.5) * 6)
-      ctx.stroke()
-    }
-  })
-  tex.wrapS = tex.wrapT = RepeatWrapping
-  return tex
 }
 
 export function startTubeClock(canvas: HTMLCanvasElement): TubeClock | null {
@@ -235,9 +231,6 @@ export function startTubeClock(canvas: HTMLCanvasElement): TubeClock | null {
   const key = new DirectionalLight(0xfff2e0, 1.0)
   key.position.set(2.5, 3.5, 5)
   scene.add(key)
-  const blueLight = new PointLight(0x2196ff, 5, 3.2, 2)
-  blueLight.position.set(0, -1.05, 0.72)
-  scene.add(blueLight)
   // A small pool of orange light under each bulb gives the aluminium face the
   // reflected warmth visible in the physical clock.
   for (const x of TUBE_X) {
@@ -246,28 +239,19 @@ export function startTubeClock(canvas: HTMLCanvasElement): TubeClock | null {
     scene.add(tubeLight)
   }
 
-  const digitTextures = Array.from({ length: 10 }, (_, d) => makeDigitTexture(String(d)))
+  const digitGeos = DIGIT_STROKES.map(buildDigitGeometry)
   const glowTex = makeGlowTexture()
-  const hexTex = makeHexTexture()
   const streakTex = makeStreakTexture()
-  const blueTex = makeBlueGradient()
-  const brushedTex = makeBrushedTexture()
-  brushedTex.repeat.set(0.22, 0.22)
 
   // 共享几何体与材质
-  const bulbGeo = new SphereGeometry(0.59, 48, 32)
-  const meshDiscGeo = new CircleGeometry(0.535, 48)
-  const digitPlaneGeo = new PlaneGeometry(0.7, 0.82)
+  // 玻璃泡 = 短圆柱侧壁 + 前端圆弧顶盖，是有厚度的玻璃柱体
+  const BULB_R = 0.51
+  const WALL_LEN = 0.42
+  const bulbWallGeo = new CylinderGeometry(BULB_R, BULB_R, WALL_LEN, 48, 1, true)
+  const bulbDomeGeo = new SphereGeometry(BULB_R, 48, 24, 0, Math.PI * 2, 0, Math.PI / 2)
+  const bulbBackRingGeo = new CylinderGeometry(BULB_R - 0.018, BULB_R - 0.018, 0.03, 48, 1, true)
   const glowPlaneGeo = new PlaneGeometry(1.2, 1.2)
   const streakPlaneGeo = new PlaneGeometry(0.54, 0.22)
-  const socketGeo = new CylinderGeometry(0.32, 0.4, 0.26, 28)
-  const collarGeo = new TorusGeometry(0.4, 0.055, 14, 40)
-  const bulbRimGeo = new TorusGeometry(0.575, 0.014, 10, 48)
-  const hexMat = new MeshBasicMaterial({
-    map: hexTex,
-    transparent: true,
-    depthWrite: false,
-  })
   const streakMat = new MeshBasicMaterial({
     map: streakTex,
     transparent: true,
@@ -275,19 +259,25 @@ export function startTubeClock(canvas: HTMLCanvasElement): TubeClock | null {
     depthWrite: false,
     opacity: 0.42,
   })
-  const socketMat = new MeshStandardMaterial({ color: 0x14100c, roughness: 0.7, metalness: 0.4 })
-  const collarMat = new MeshStandardMaterial({ color: 0x565a61, roughness: 0.32, metalness: 0.9 })
-  const rimMat = new MeshStandardMaterial({
-    color: 0x7e8993,
-    roughness: 0.18,
-    metalness: 0.72,
+  // 数字丝：未点亮是暗色金属，点亮时自发光
+  const wireBase = { color: 0x2b1c12, roughness: 0.5, metalness: 0.55, emissive: 0xff6a1a }
+  // 玻璃：真实 PBR 透明玻璃，高透亮，环境反射给体积感但不发雾
+  const glassMat = new MeshPhysicalMaterial({
+    color: 0xf4f8fa,
+    metalness: 0,
+    roughness: 0.05,
     transparent: true,
-    opacity: 0.5,
+    opacity: 0.07,
+    envMapIntensity: 0.65,
+    clearcoat: 1,
+    clearcoatRoughness: 0.05,
+    depthWrite: false,
   })
-  const glassMat = new ShaderMaterial({
+  // 玻璃打光描边：套在柱体外的菲涅尔壳，与亚克力板同款边缘光
+  const glassRimMat = new ShaderMaterial({
     uniforms: {
-      uColor: { value: new Color(0.72, 0.8, 0.9) },
-      uAlpha: { value: 0.55 },
+      uColor: { value: new Color(1.0, 0.72, 0.4) },
+      uAlpha: { value: 0.65 },
     },
     vertexShader: GLASS_VERT,
     fragmentShader: GLASS_FRAG,
@@ -304,26 +294,22 @@ export function startTubeClock(canvas: HTMLCanvasElement): TubeClock | null {
     blending: AdditiveBlending,
     depthWrite: false,
   })
-  const coolOutlineMat = new LineBasicMaterial({
-    color: 0x7acfff,
+  // 描边统一用琥珀暖色，与辉光主题一致
+  const edgeOutlineMat = new LineBasicMaterial({
+    color: 0xffbf80,
     transparent: true,
     opacity: 0.5,
     blending: AdditiveBlending,
     depthWrite: false,
   })
 
-  // ── 铝面板（开四个圆孔）+ 底部支撑槽 ──
+  // ── 透明亚克力立板（整块无开孔）+ 阳极氧化铝底壳 ──
   const panelShape = new Shape()
-  panelShape.moveTo(-2.95, -0.82)
-  panelShape.lineTo(2.95, -0.82)
-  panelShape.lineTo(2.95, 0.82)
-  panelShape.lineTo(-2.95, 0.82)
+  panelShape.moveTo(-3.1, -0.75)
+  panelShape.lineTo(3.1, -0.75)
+  panelShape.lineTo(3.1, 0.75)
+  panelShape.lineTo(-3.1, 0.75)
   panelShape.closePath()
-  for (const x of TUBE_X) {
-    const hole = new Path()
-    hole.absarc(x, 0, 0.44, 0, Math.PI * 2, true)
-    panelShape.holes.push(hole)
-  }
   const panelGeo = new ExtrudeGeometry(panelShape, {
     depth: 0.18,
     bevelEnabled: true,
@@ -331,162 +317,166 @@ export function startTubeClock(canvas: HTMLCanvasElement): TubeClock | null {
     bevelSize: 0.02,
     bevelSegments: 2,
   })
-  const panelMat = new MeshStandardMaterial({
-    map: brushedTex,
-    color: 0xd4d2ce,
-    metalness: 0.64,
-    roughness: 0.56,
-    envMapIntensity: 0.48,
-  })
-  const panel = new Mesh(panelGeo, panelMat)
-  panel.position.z = -0.2
-  scene.add(panel)
-  const panelOutline = new LineSegments(new EdgesGeometry(panelGeo, 18), coolOutlineMat)
-  panelOutline.position.copy(panel.position)
-  panelOutline.renderOrder = 5
-  scene.add(panelOutline)
-
-  // The photograph shows a deep graphite lower case below the thin aluminium
-  // face. Separate pieces give the silhouette a readable edge at small sizes.
-  const caseMat = new MeshStandardMaterial({ color: 0x171a1e, roughness: 0.54, metalness: 0.72 })
-  const caseSideMat = new MeshStandardMaterial({ color: 0x0d1014, roughness: 0.62, metalness: 0.58 })
-  const baseCase = new Mesh(new BoxGeometry(6.18, 0.3, 1.38), caseMat)
-  baseCase.position.set(0, -0.99, 0.08)
-  scene.add(baseCase)
-  const baseTopGeo = new BoxGeometry(6.04, 0.1, 1.44)
-  const baseTop = new Mesh(baseTopGeo, panelMat)
-  baseTop.position.set(0, -0.82, 0.08)
-  scene.add(baseTop)
-  const baseOutline = new LineSegments(new EdgesGeometry(baseTopGeo), warmOutlineMat)
-  baseOutline.position.copy(baseTop.position)
-  baseOutline.renderOrder = 5
-  scene.add(baseOutline)
-  const baseFront = new Mesh(new BoxGeometry(6.08, 0.18, 0.08), caseSideMat)
-  baseFront.position.set(0, -1.02, 0.8)
-  scene.add(baseFront)
-  const baseFrontOutline = new LineSegments(new EdgesGeometry(baseFront.geometry), coolOutlineMat)
-  baseFrontOutline.position.copy(baseFront.position)
-  baseFrontOutline.renderOrder = 5
-  scene.add(baseFrontOutline)
-
-  // Narrow side rails and countersunk fasteners make the plate read as a
-  // mounted panel rather than a floating rectangle.
-  const railMat = new MeshStandardMaterial({ color: 0x5c626b, roughness: 0.34, metalness: 0.86 })
-  for (const x of [-2.9, 2.9]) {
-    const rail = new Mesh(new BoxGeometry(0.07, 1.6, 0.23), railMat)
-    rail.position.set(x, 0, 0.03)
-    scene.add(rail)
-  }
-  const screwGeo = new CylinderGeometry(0.045, 0.045, 0.018, 16)
-  const screwMat = new MeshStandardMaterial({ color: 0xc2c8ce, roughness: 0.22, metalness: 0.9 })
-  for (const x of [-2.68, 2.68]) {
-    for (const y of [-0.61, 0.61]) {
-      const screw = new Mesh(screwGeo, screwMat)
-      screw.rotation.x = Math.PI / 2
-      screw.position.set(x, y, 0.09)
-      scene.add(screw)
-    }
-  }
-
-  // ── 每只管子：网栅盘 + 数字堆 + 辉光 + 玻璃泡 + 高光 ──
-  const tubes: { mats: MeshBasicMaterial[]; targets: number[]; glow: MeshBasicMaterial; flash: number; active: number }[] = []
-  for (let i = 0; i < 4; ++i) {
-    const group = new Group()
-    group.position.set(TUBE_X[i], 0, 0)
-
-    const socket = new Mesh(socketGeo, socketMat)
-    socket.rotation.x = Math.PI / 2
-    socket.position.z = 0.02
-    group.add(socket)
-
-    const collar = new Mesh(collarGeo, collarMat)
-    collar.position.z = 0.13
-    group.add(collar)
-
-    const meshDiscBack = new Mesh(meshDiscGeo, hexMat)
-    meshDiscBack.position.z = 0.28
-    meshDiscBack.renderOrder = 1
-    const meshDiscFront = new Mesh(meshDiscGeo, hexMat)
-    meshDiscFront.position.z = 0.46
-    meshDiscFront.renderOrder = 1
-    group.add(meshDiscBack, meshDiscFront)
-
-    const mats: MeshBasicMaterial[] = []
-    const targets: number[] = []
-    for (let d = 0; d < 10; ++d) {
-      const mat = new MeshBasicMaterial({
-        map: digitTextures[d],
-        transparent: true,
-        blending: AdditiveBlending,
-        depthTest: false,
-        depthWrite: false,
-        opacity: GHOST,
-      })
-      const digit = new Mesh(digitPlaneGeo, mat)
-      // Keep every cathode layer just in front of the front mesh disc. The
-      // layers still sit well inside the glass bulb, but the low digit (0/1)
-      // must not disappear behind the depth-tested honeycomb plane.
-      digit.position.set(0, 0, (d / 9) * 0.25 + 0.52)
-      digit.renderOrder = 2
-      group.add(digit)
-      mats.push(mat)
-      targets.push(GHOST)
-    }
-
-    const glowMat = new MeshBasicMaterial({
-      map: glowTex,
-      transparent: true,
-      blending: AdditiveBlending,
-      depthWrite: false,
-      opacity: 0.05,
-    })
-    const glow = new Mesh(glowPlaneGeo, glowMat)
-    glow.position.z = 0.52
-    glow.renderOrder = 1
-    group.add(glow)
-
-    const bulb = new Mesh(bulbGeo, glassMat)
-    bulb.position.z = 0.58
-    bulb.renderOrder = 3
-    group.add(bulb)
-
-    const bulbRim = new Mesh(bulbRimGeo, rimMat)
-    bulbRim.position.z = 0.59
-    bulbRim.renderOrder = 4
-    group.add(bulbRim)
-
-    // A restrained technical outline keeps the glass readable against the
-    // dark console without turning the tube into a solid wireframe cage.
-    const bulbOutline = new LineSegments(new EdgesGeometry(bulbGeo, 8), warmOutlineMat)
-    bulbOutline.position.z = 0.58
-    bulbOutline.renderOrder = 5
-    group.add(bulbOutline)
-
-    const streak = new Mesh(streakPlaneGeo, streakMat)
-    streak.position.set(-0.2, 0.25, 0.96)
-    streak.rotation.z = -0.55
-    streak.renderOrder = 4
-    group.add(streak)
-
-    scene.add(group)
-    tubes.push({ mats, targets, glow: glowMat, flash: 0, active: -1 })
-  }
-
-  // ── 中缝氖泡冒号（暗色凹槽背板，避免橙色淹没在亮面板里）──
-  const recessGeo = new CircleGeometry(0.11, 24)
-  const recessMat = new MeshStandardMaterial({ color: 0x302820, roughness: 0.68, metalness: 0.45 })
-  const neonGlassGeo = new SphereGeometry(0.09, 24, 16)
-  const neonGlassMat = new ShaderMaterial({
+  // 立板是透明亚克力：正面近乎全透但保留一层薄薄的乳白存在感，
+  // 斜视角与切边泛出淡青色边缘光，管座和底壳会透过板身隐约可见。
+  const acrylicMat = new ShaderMaterial({
     uniforms: {
-      uColor: { value: new Color(0.75, 0.82, 0.92) },
-      uAlpha: { value: 0.7 },
+      uColor: { value: new Color(0.9, 0.8, 0.66) },
+      uAlpha: { value: 0.85 },
     },
     vertexShader: GLASS_VERT,
     fragmentShader: GLASS_FRAG,
     transparent: true,
     depthWrite: false,
-    blending: AdditiveBlending,
     side: DoubleSide,
+  })
+  const panel = new Mesh(panelGeo, acrylicMat)
+  panel.position.z = -0.2
+  scene.add(panel)
+  const panelOutline = new LineSegments(new EdgesGeometry(panelGeo, 18), edgeOutlineMat)
+  panelOutline.position.copy(panel.position)
+  panelOutline.renderOrder = 5
+  scene.add(panelOutline)
+
+  // 底壳是阳极氧化铝合金：哑光银灰，轻薄一整条，前脸四周带倒角边。
+  const caseMat = new MeshStandardMaterial({ color: 0x878d95, roughness: 0.48, metalness: 0.82, envMapIntensity: 0.5 })
+  const baseShape = new Shape()
+  baseShape.moveTo(-3.1, -0.125)
+  baseShape.lineTo(3.1, -0.125)
+  baseShape.lineTo(3.1, 0.125)
+  baseShape.lineTo(-3.1, 0.125)
+  baseShape.closePath()
+  const baseDepth = 1.16
+  const baseChannelGeo = new ExtrudeGeometry(baseShape, {
+    depth: baseDepth,
+    bevelEnabled: true,
+    bevelThickness: 0.045,
+    bevelSize: 0.045,
+    bevelSegments: 2,
+  })
+  const baseChannel = new Mesh(baseChannelGeo, caseMat)
+  baseChannel.position.set(0, -1.01, 0.06 - baseDepth / 2)
+  scene.add(baseChannel)
+  const baseOutline = new LineSegments(new EdgesGeometry(baseChannelGeo, 25), warmOutlineMat)
+  baseOutline.position.copy(baseChannel.position)
+  baseOutline.renderOrder = 5
+  scene.add(baseOutline)
+
+  // ── 每只管子：只显示当前数字的一根线材 + 辉光 + 玻璃泡 + 高光 ──
+  const tubes: {
+    mats: MeshStandardMaterial[]
+    digits: Mesh[]
+    glowNear: Mesh
+    glowFar: Mesh
+    flash: number
+    active: number
+  }[] = []
+  for (let i = 0; i < 4; ++i) {
+    const group = new Group()
+    group.position.set(TUBE_X[i], 0, 0)
+
+    const mats: MeshStandardMaterial[] = []
+    const digits: Mesh[] = []
+    for (let d = 0; d < 10; ++d) {
+      const mat = new MeshStandardMaterial({
+        color: wireBase.color,
+        roughness: wireBase.roughness,
+        metalness: wireBase.metalness,
+        emissive: wireBase.emissive,
+        emissiveIntensity: LIT,
+      })
+      const digit = new Mesh(digitGeos[d], mat)
+      // 数字丝沿管轴略有景深错落；只显示当前数字，其余隐藏。
+      digit.position.set(0, 0, 0.3 + (d / 9) * 0.16)
+      digit.visible = false
+      group.add(digit)
+      mats.push(mat)
+      digits.push(digit)
+    }
+
+    // 双层辉光光晕：贴身亮晕 + 大范围柔晕，跟随点亮的数字位置
+    const glowNearMat = new MeshBasicMaterial({
+      map: glowTex,
+      transparent: true,
+      blending: AdditiveBlending,
+      depthWrite: false,
+      opacity: 0.04,
+    })
+    const glowFarMat = new MeshBasicMaterial({
+      map: glowTex,
+      transparent: true,
+      blending: AdditiveBlending,
+      depthWrite: false,
+      opacity: 0.03,
+    })
+    const glowNear = new Mesh(glowPlaneGeo, glowNearMat)
+    glowNear.scale.set(0.62, 0.8, 1)
+    glowNear.position.z = 0.36
+    glowNear.renderOrder = 1
+    const glowFar = new Mesh(glowPlaneGeo, glowFarMat)
+    glowFar.scale.set(1.35, 1.35, 1)
+    glowFar.position.z = 0.34
+    glowFar.renderOrder = 1
+    group.add(glowFar, glowNear)
+
+    // 玻璃柱体：侧壁 + 前端圆顶，背口一圈细环表示玻璃壁厚
+    const bulbBackZ = 0.14
+    const wall = new Mesh(bulbWallGeo, glassMat)
+    wall.rotation.x = Math.PI / 2
+    wall.position.z = bulbBackZ + WALL_LEN / 2
+    wall.renderOrder = 3
+    const dome = new Mesh(bulbDomeGeo, glassMat)
+    dome.rotation.x = Math.PI / 2
+    dome.position.z = bulbBackZ + WALL_LEN
+    dome.renderOrder = 3
+    group.add(wall, dome)
+
+    // 打光描边：略放大的菲涅尔壳勾出玻璃轮廓，柱顶结合缘与背口各一道圆环
+    const rimWall = new Mesh(bulbWallGeo, glassRimMat)
+    rimWall.rotation.x = Math.PI / 2
+    rimWall.position.z = wall.position.z
+    rimWall.scale.set(1.015, 1.015, 1.02)
+    rimWall.renderOrder = 4
+    const rimDome = new Mesh(bulbDomeGeo, glassRimMat)
+    rimDome.rotation.x = Math.PI / 2
+    rimDome.position.z = dome.position.z
+    rimDome.scale.set(1.015, 1.015, 1.02)
+    rimDome.renderOrder = 4
+    group.add(rimWall, rimDome)
+
+    const bulbOutline = new LineSegments(new EdgesGeometry(bulbBackRingGeo, 30), edgeOutlineMat)
+    bulbOutline.rotation.x = Math.PI / 2
+    bulbOutline.position.z = bulbBackZ + 0.03
+    bulbOutline.renderOrder = 5
+    group.add(bulbOutline)
+    const frontRim = new LineSegments(new EdgesGeometry(bulbBackRingGeo, 30), edgeOutlineMat)
+    frontRim.rotation.x = Math.PI / 2
+    frontRim.position.z = bulbBackZ + WALL_LEN
+    frontRim.renderOrder = 5
+    group.add(frontRim)
+
+    const streak = new Mesh(streakPlaneGeo, streakMat)
+    streak.position.set(-0.24, 0.3, 0.9)
+    streak.rotation.z = -0.2
+    streak.renderOrder = 4
+    group.add(streak)
+
+    scene.add(group)
+    tubes.push({ mats, digits, glowNear, glowFar, flash: 0, active: -1 })
+  }
+
+  // ── 中缝氖泡冒号（与管子同款 PBR 玻璃，正圆泡体）──
+  const neonGlassGeo = new SphereGeometry(0.09, 24, 16)
+  const neonGlassMat = new MeshPhysicalMaterial({
+    color: 0xf4f8fa,
+    metalness: 0,
+    roughness: 0.05,
+    transparent: true,
+    opacity: 0.1,
+    envMapIntensity: 0.65,
+    clearcoat: 1,
+    clearcoatRoughness: 0.05,
+    depthWrite: false,
   })
   const neonGlowMat = new MeshBasicMaterial({
     map: glowTex,
@@ -495,40 +485,29 @@ export function startTubeClock(canvas: HTMLCanvasElement): TubeClock | null {
     opacity: 0.06,
   })
   const neonElectrodeMat = new MeshBasicMaterial({ color: 0x464c55 })
+  // 点亮时的炽热灯丝芯：光晕贴图 alpha 有上限，实心亮芯保证足够的亮度
+  const neonCoreMat = new MeshBasicMaterial({ color: 0xffd9a0 })
+  const neonCoreGeo = new SphereGeometry(0.038, 14, 10)
+  const neonCores: Mesh[] = []
   for (const y of [0.2, -0.2]) {
-    const recess = new Mesh(recessGeo, recessMat)
-    recess.position.set(0, y, 0.096)
     const glass = new Mesh(neonGlassGeo, neonGlassMat)
     glass.position.set(0, y, 0.36)
-    glass.scale.set(1, 1.45, 1)
+    glass.scale.set(1, 1.1, 1)
     glass.renderOrder = 3
+    const core = new Mesh(neonCoreGeo, neonCoreMat)
+    core.position.set(0, y, 0.34)
+    core.scale.set(1, 1.15, 1)
+    core.visible = false
     const glow = new Mesh(glowPlaneGeo, neonGlowMat)
-    glow.position.set(0, y, 0.35)
-    glow.scale.set(0.22, 0.22, 1)
+    glow.position.set(0, y, 0.32)
+    glow.scale.set(0.26, 0.26, 1)
     glow.renderOrder = 2
     const electrode = new Mesh(new PlaneGeometry(0.016, 0.1), neonElectrodeMat)
-    electrode.position.set(0, y, 0.33)
+    electrode.position.set(0, y, 0.3)
     electrode.renderOrder = 2
-    scene.add(recess, glass, glow, electrode)
+    neonCores.push(core)
+    scene.add(glass, core, glow, electrode)
   }
-
-  // ── 蓝色灯带 ──
-  const blueGlowMat = new MeshBasicMaterial({
-    map: blueTex,
-    transparent: true,
-    blending: AdditiveBlending,
-    depthWrite: false,
-    opacity: 0.7,
-  })
-  const blueGlow = new Mesh(new PlaneGeometry(5.15, 0.52), blueGlowMat)
-  blueGlow.position.set(0, -1.04, 0.84)
-  blueGlow.renderOrder = 1
-  scene.add(blueGlow)
-  const blueStripMat = new MeshBasicMaterial({ color: 0x19bfff })
-  const blueStrip = new Mesh(new BoxGeometry(5.15, 0.035, 0.026), blueStripMat)
-  blueStrip.position.set(0, -1.08, 0.86)
-  blueStrip.renderOrder = 2
-  scene.add(blueStrip)
 
   // ── 相机取景：面板恰好填满画布 ──
   let baseDist = 8
@@ -543,7 +522,7 @@ export function startTubeClock(canvas: HTMLCanvasElement): TubeClock | null {
     renderer.setSize(w, h, false)
     camera.aspect = w / Math.max(h, 1)
     const tanHalf = Math.tan(((camera.fov / 2) * Math.PI) / 180)
-    baseDist = Math.max(1.25 / tanHalf, 3.2 / (tanHalf * camera.aspect)) * 1.08
+    baseDist = Math.max(1.35 / tanHalf, 3.3 / (tanHalf * camera.aspect)) * 1.08
     camera.updateProjectionMatrix()
     renderNow()
   }
@@ -569,16 +548,18 @@ export function startTubeClock(canvas: HTMLCanvasElement): TubeClock | null {
   let lastStep = performance.now()
   let rafId = 0
 
-  // 每帧推进：残影/亮态趋近目标、闪光衰减、相机视差与呼吸
+  // 每帧推进：换位闪灼衰减、光晕呼吸、相机视差与呼吸
   function step(dt: number, t: number): void {
-    const decay = 1 - Math.exp(-dt * 12)
+    const flicker = reducedMotion ? 0 : Math.sin(t * 1.7) * 0.02
     for (const tube of tubes) {
       tube.flash *= Math.exp(-dt * 7)
-      for (let d = 0; d < 10; ++d) {
-        const m = tube.mats[d]
-        m.opacity += (tube.targets[d] - m.opacity) * decay
-      }
-      tube.glow.opacity = 0.14 + tube.flash * 0.22 + (reducedMotion ? 0 : Math.sin(t * 1.7) * 0.02)
+      const m = tube.mats[tube.active]
+      if (m !== undefined) m.emissiveIntensity = LIT + tube.flash * 2.2
+      tube.glowNear.material as MeshBasicMaterial
+      ;(tube.glowNear.material as MeshBasicMaterial).opacity =
+        0.4 + tube.flash * 0.45 + flicker
+      ;(tube.glowFar.material as MeshBasicMaterial).opacity =
+        0.2 + tube.flash * 0.28 + flicker
     }
     if (!reducedMotion) {
       const ease = 1 - Math.exp(-dt * 3)
@@ -628,13 +609,20 @@ export function startTubeClock(canvas: HTMLCanvasElement): TubeClock | null {
         tube.active = digits[i]
         tube.flash = 1
       }
-      for (let d = 0; d < 10; ++d) {
-        const active = d === digits[i]
-        tube.targets[d] = active ? 0.82 : GHOST
-        tube.mats[d].opacity = active ? 0.82 : GHOST
-      }
+      // 只显示当前数字，其余全部隐藏
+      tube.digits.forEach((mesh, d) => {
+        mesh.visible = d === digits[i]
+      })
+      // 光晕跟随点亮的数字所在景深
+      const z = 0.3 + (digits[i] / 9) * 0.16
+      tube.glowNear.position.z = z
+      tube.glowFar.position.z = z - 0.02
+      tube.mats[digits[i]].emissiveIntensity = LIT + tube.flash * 2.2
     }
     neonGlowMat.opacity = colonOn ? 1 : 0.06
+    neonCores.forEach((core) => {
+      core.visible = colonOn
+    })
     renderNow()
   }
 
@@ -643,12 +631,16 @@ export function startTubeClock(canvas: HTMLCanvasElement): TubeClock | null {
     for (const tube of tubes) {
       tube.active = -1
       tube.flash = 0
-      tube.targets.fill(GHOST)
-      tube.mats.forEach((mat) => {
-        mat.opacity = GHOST
+      tube.digits.forEach((mesh) => {
+        mesh.visible = false
       })
+      ;(tube.glowNear.material as MeshBasicMaterial).opacity = 0.04
+      ;(tube.glowFar.material as MeshBasicMaterial).opacity = 0.03
     }
     neonGlowMat.opacity = 0.06
+    neonCores.forEach((core) => {
+      core.visible = false
+    })
     renderNow()
   }
 
