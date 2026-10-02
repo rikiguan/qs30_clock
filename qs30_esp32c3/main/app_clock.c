@@ -10,7 +10,8 @@
 
 #define CLOCK_POLL_MS 250
 #define DISPLAY_TASK_MS 50
-#define EFFECT_FRAME_MS 100
+/* 特效动画播放期间加快渲染节拍，让最短时长下每帧都能点亮 */
+#define EFFECT_ANIM_TASK_MS 10
 #define SELF_TEST_FRAME_MS 350
 
 static const char *TAG = "clock";
@@ -21,6 +22,10 @@ static volatile bool s_person_present;
 static volatile bool s_rtc_valid;
 static volatile app_clock_effect_t s_effect = APP_CLOCK_EFFECT_NONE;
 static volatile bool s_effect_enabled;
+static volatile app_clock_effect_t s_effect_active;
+static uint16_t s_effect_durations[APP_CLOCK_EFFECT_SLOT_MACHINE + 1] = {
+    0, 1000, 400, 600
+};
 static volatile app_clock_display_mode_t s_display_mode = APP_CLOCK_DISPLAY_NORMAL;
 static volatile bool s_test_colon;
 static uint8_t s_test_digits[4];
@@ -44,10 +49,53 @@ static bool output_should_be_enabled(void)
            (!s_presence_enabled || s_person_present);
 }
 
+static uint8_t effect_frame_count(app_clock_effect_t effect)
+{
+    switch (effect) {
+    case APP_CLOCK_EFFECT_ANTI_POISON:
+        return 10;
+    case APP_CLOCK_EFFECT_NIGHT_WALK:
+        return 4;
+    case APP_CLOCK_EFFECT_SLOT_MACHINE:
+        return 6;
+    default:
+        return 0;
+    }
+}
+
+static uint32_t effect_frame_ms(app_clock_effect_t effect)
+{
+    uint8_t frames = effect_frame_count(effect);
+    if (frames == 0) {
+        return 1;
+    }
+    uint32_t frame_ms = s_effect_durations[effect] / frames;
+    return frame_ms > 0 ? frame_ms : 1;
+}
+
+static bool start_effect_animation(app_clock_effect_t effect, const uint8_t to_digits[4])
+{
+    if (effect < APP_CLOCK_EFFECT_ANTI_POISON || effect > APP_CLOCK_EFFECT_SLOT_MACHINE) {
+        return false;
+    }
+    if (s_display_mode != APP_CLOCK_DISPLAY_NORMAL || !s_rtc_valid || !s_have_clock_digits) {
+        return false;
+    }
+    memcpy(s_effect_from, s_clock_digits, sizeof(s_effect_from));
+    memcpy(s_effect_to, to_digits, sizeof(s_effect_to));
+    s_effect_active = effect;
+    s_effect_animation_active = true;
+    s_effect_frame = UINT8_MAX;
+    s_effect_frame_tick = xTaskGetTickCount();
+    return true;
+}
+
 static void apply_output_state(void)
 {
     bool enabled = output_should_be_enabled();
-    if (s_display_mode != APP_CLOCK_DISPLAY_NORMAL) {
+    if (s_display_mode == APP_CLOCK_DISPLAY_OFF) {
+        enabled = false;
+    } else if (s_display_mode != APP_CLOCK_DISPLAY_NORMAL) {
         enabled = s_output_enabled;
     }
     display_set_high_voltage(enabled);
@@ -94,11 +142,7 @@ static void update_clock_time(const pcf8563_datetime_t *datetime)
     if (s_display_mode == APP_CLOCK_DISPLAY_NORMAL && s_effect_enabled &&
         s_effect != APP_CLOCK_EFFECT_NONE && s_have_clock_digits &&
         memcmp(s_clock_digits, digits, sizeof(digits)) != 0) {
-        memcpy(s_effect_from, s_clock_digits, sizeof(s_effect_from));
-        memcpy(s_effect_to, digits, sizeof(s_effect_to));
-        s_effect_animation_active = true;
-        s_effect_frame = UINT8_MAX;
-        s_effect_frame_tick = xTaskGetTickCount();
+        start_effect_animation(s_effect, digits);
     }
 
     memcpy(s_clock_digits, digits, sizeof(s_clock_digits));
@@ -109,20 +153,19 @@ static void update_clock_time(const pcf8563_datetime_t *datetime)
 
 static void render_effect_frame(TickType_t now)
 {
-    uint32_t elapsed_ms = (uint32_t)(now - s_effect_frame_tick) * portTICK_PERIOD_MS;
-    uint8_t frame = elapsed_ms / EFFECT_FRAME_MS;
+    uint32_t frame_ms = effect_frame_ms(s_effect_active);
+    uint8_t frame_count = effect_frame_count(s_effect_active);
+    uint8_t frame = (uint8_t)((uint32_t)(now - s_effect_frame_tick) * portTICK_PERIOD_MS /
+                              frame_ms);
     uint8_t digits[4];
-    uint8_t frame_count;
 
-    switch (s_effect) {
+    switch (s_effect_active) {
     case APP_CLOCK_EFFECT_ANTI_POISON:
-        frame_count = 10;
         if (frame < frame_count) {
             for (int i = 0; i < 4; ++i) digits[i] = frame;
         }
         break;
     case APP_CLOCK_EFFECT_NIGHT_WALK:
-        frame_count = 4;
         if (frame < frame_count) {
             for (int i = 0; i < 4; ++i) {
                 digits[i] = i <= frame ? s_effect_to[i] : s_effect_from[i];
@@ -130,7 +173,6 @@ static void render_effect_frame(TickType_t now)
         }
         break;
     case APP_CLOCK_EFFECT_SLOT_MACHINE:
-        frame_count = 6;
         if (frame < frame_count) {
             for (int i = 0; i < 4; ++i) {
                 digits[i] = (uint8_t)((frame * (i * 2U + 3U) + i * 5U) % 10U);
@@ -154,6 +196,9 @@ static void render_effect_frame(TickType_t now)
 
 static void render_display(TickType_t now)
 {
+    if (s_display_mode == APP_CLOCK_DISPLAY_OFF) {
+        return; /* stay blank; HV is forced off on entry */
+    }
     if (s_display_mode == APP_CLOCK_DISPLAY_TEST) {
         write_digits_if_changed(s_test_digits, s_test_colon);
         apply_output_state();
@@ -170,8 +215,9 @@ static void render_display(TickType_t now)
         return;
     }
     if (s_effect_animation_active) {
-        uint8_t current_frame = (uint32_t)(now - s_effect_frame_tick) * portTICK_PERIOD_MS /
-                                EFFECT_FRAME_MS;
+        uint32_t frame_ms = effect_frame_ms(s_effect_active);
+        uint8_t current_frame = (uint8_t)((uint32_t)(now - s_effect_frame_tick) *
+                                          portTICK_PERIOD_MS / frame_ms);
         if (current_frame != s_effect_frame || s_effect_frame_tick == now) {
             render_effect_frame(now);
         }
@@ -221,7 +267,8 @@ static void clock_task(void *argument)
             }
         }
         render_display(now);
-        vTaskDelay(pdMS_TO_TICKS(DISPLAY_TASK_MS));
+        vTaskDelay(pdMS_TO_TICKS(s_effect_animation_active ? EFFECT_ANIM_TASK_MS
+                                                           : DISPLAY_TASK_MS));
     }
 }
 
@@ -231,6 +278,16 @@ esp_err_t app_clock_start(void)
     bool saved_enabled = false;
     if (settings_get_display_effect(&saved_effect, &saved_enabled) == ESP_OK) {
         app_clock_set_effect((app_clock_effect_t)saved_effect, saved_enabled);
+    }
+    uint16_t saved_durations[SETTINGS_EFFECT_DURATION_COUNT] = { 0 };
+    if (settings_get_effect_durations(saved_durations) == ESP_OK) {
+        for (int i = 0; i < SETTINGS_EFFECT_DURATION_COUNT; ++i) {
+            uint16_t duration = saved_durations[i];
+            if (duration >= APP_CLOCK_EFFECT_DURATION_MIN_MS &&
+                duration <= APP_CLOCK_EFFECT_DURATION_MAX_MS) {
+                s_effect_durations[i + 1] = duration;
+            }
+        }
     }
     esp_err_t err = pcf8563_init();
     if (err != ESP_OK) {
@@ -281,6 +338,42 @@ app_clock_effect_t app_clock_get_effect(void)
     return s_effect_enabled ? s_effect : APP_CLOCK_EFFECT_NONE;
 }
 
+bool app_clock_set_effect_duration(app_clock_effect_t effect, uint16_t duration_ms)
+{
+    if (effect < APP_CLOCK_EFFECT_ANTI_POISON || effect > APP_CLOCK_EFFECT_SLOT_MACHINE ||
+        duration_ms < APP_CLOCK_EFFECT_DURATION_MIN_MS ||
+        duration_ms > APP_CLOCK_EFFECT_DURATION_MAX_MS) {
+        return false;
+    }
+    s_effect_durations[effect] = duration_ms;
+    return true;
+}
+
+uint16_t app_clock_get_effect_duration(app_clock_effect_t effect)
+{
+    if (effect < APP_CLOCK_EFFECT_ANTI_POISON || effect > APP_CLOCK_EFFECT_SLOT_MACHINE) {
+        return 0;
+    }
+    return s_effect_durations[effect];
+}
+
+esp_err_t app_clock_trigger_effect(app_clock_effect_t effect)
+{
+    if (effect < APP_CLOCK_EFFECT_ANTI_POISON || effect > APP_CLOCK_EFFECT_SLOT_MACHINE) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (s_display_mode != APP_CLOCK_DISPLAY_NORMAL || !s_rtc_valid || !s_have_clock_digits) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    /* 预览目标取每位数字 +5，保证逐位漫游里有可见变化；播完仍写回真实走时 */
+    uint8_t to_digits[4];
+    for (int i = 0; i < 4; ++i) {
+        to_digits[i] = (uint8_t)((s_clock_digits[i] + 5) % 10);
+    }
+    start_effect_animation(effect, to_digits);
+    return ESP_OK;
+}
+
 void app_clock_set_test_mode(bool enabled, const uint8_t digits[4], bool colon_on)
 {
     if (enabled && digits != NULL) {
@@ -295,6 +388,21 @@ void app_clock_set_test_mode(bool enabled, const uint8_t digits[4], bool colon_o
         s_display_mode = APP_CLOCK_DISPLAY_TEST;
         apply_output_state();
     } else if (!enabled && s_display_mode != APP_CLOCK_DISPLAY_NORMAL) {
+        s_display_mode = APP_CLOCK_DISPLAY_NORMAL;
+        apply_output_state();
+    }
+}
+
+void app_clock_set_display_off(bool enabled)
+{
+    if (enabled && s_display_mode != APP_CLOCK_DISPLAY_OFF) {
+        s_effect_animation_active = false;
+        s_display_mode = APP_CLOCK_DISPLAY_OFF;
+        display_set_high_voltage(false);
+        display_blank();
+        /* 下次恢复正常显示时强制重写数字，否则同样的分钟数不会点亮 */
+        s_rendered_valid = false;
+    } else if (!enabled && s_display_mode == APP_CLOCK_DISPLAY_OFF) {
         s_display_mode = APP_CLOCK_DISPLAY_NORMAL;
         apply_output_state();
     }

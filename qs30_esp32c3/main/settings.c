@@ -8,6 +8,7 @@
 #define SETTINGS_PASSWORD_KEY "ap_pass"
 #define SETTINGS_CSI_PRESENCE_KEY "csi_presence"
 #define SETTINGS_DISPLAY_EFFECT_KEY "display_effect"
+#define SETTINGS_EFFECT_DURATIONS_KEY "effect_dur"
 #define SETTINGS_STA_SSID_KEY "sta_ssid"
 #define SETTINGS_STA_PASSWORD_KEY "sta_pass"
 
@@ -155,6 +156,51 @@ esp_err_t settings_set_display_effect(uint8_t effect, bool enabled)
     }
     uint8_t value = (uint8_t)((effect << 1) | (enabled ? 1U : 0U));
     err = nvs_set_u8(handle, SETTINGS_DISPLAY_EFFECT_KEY, value);
+    if (err == ESP_OK) {
+        err = nvs_commit(handle);
+    }
+    nvs_close(handle);
+    return err;
+}
+
+esp_err_t settings_get_effect_durations(uint16_t durations[SETTINGS_EFFECT_DURATION_COUNT])
+{
+    if (durations == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    /* 键不存在时保持调用方填入的默认值 */
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(SETTINGS_NAMESPACE, NVS_READONLY, &handle);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        return ESP_OK;
+    }
+    if (err != ESP_OK) {
+        return err;
+    }
+    size_t required_size = SETTINGS_EFFECT_DURATION_COUNT * sizeof(uint16_t);
+    err = nvs_get_blob(handle, SETTINGS_EFFECT_DURATIONS_KEY, durations, &required_size);
+    nvs_close(handle);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        return ESP_OK;
+    }
+    if (err == ESP_OK && required_size != SETTINGS_EFFECT_DURATION_COUNT * sizeof(uint16_t)) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    return err;
+}
+
+esp_err_t settings_set_effect_durations(const uint16_t durations[SETTINGS_EFFECT_DURATION_COUNT])
+{
+    if (durations == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(SETTINGS_NAMESPACE, NVS_READWRITE, &handle);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = nvs_set_blob(handle, SETTINGS_EFFECT_DURATIONS_KEY, durations,
+                       SETTINGS_EFFECT_DURATION_COUNT * sizeof(uint16_t));
     if (err == ESP_OK) {
         err = nvs_commit(handle);
     }

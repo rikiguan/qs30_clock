@@ -1,5 +1,6 @@
 import './style.css'
 import { startGlowScene } from './scene'
+import { startTubeClock, type TubeClock } from './tube-clock'
 
 /** PCF8563 日期时间字段（firmware: network_portal.c status_handler） */
 interface DeviceDateTime {
@@ -26,6 +27,8 @@ interface StatusPayload {
   sta_ssid: string
   sta_ip: string
   effect: number
+  /** 各特效播放时长（毫秒），下标对应特效编号，0 号为关闭特效、恒为 0 */
+  effect_durations?: number[]
   display_mode: number
   test_digits: number[]
   test_colon: boolean
@@ -40,7 +43,19 @@ interface ApiResult {
   error?: string
 }
 
-type DisplayMode = 'normal' | 'test' | 'self_test'
+/** GET /api/scan 的返回结构（firmware: network_portal.c scan_handler） */
+interface ScanAp {
+  ssid: string
+  rssi: number
+  auth: boolean
+}
+
+interface ScanPayload {
+  aps?: ScanAp[]
+  error?: string
+}
+
+type DisplayMode = 'normal' | 'test' | 'self_test' | 'off'
 
 function $<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id)
@@ -54,13 +69,7 @@ const ui = {
   lamp: $<HTMLSpanElement>('lamp-link'),
   lampText: $<HTMLSpanElement>('lamp-text'),
   rtcBadge: $<HTMLSpanElement>('rtc-badge'),
-  tubes: {
-    h1: $<HTMLSpanElement>('tube-h1'),
-    h2: $<HTMLSpanElement>('tube-h2'),
-    m1: $<HTMLSpanElement>('tube-m1'),
-    m2: $<HTMLSpanElement>('tube-m2'),
-    colon: $<HTMLSpanElement>('tube-colon'),
-  },
+  tubeCanvas: $<HTMLCanvasElement>('tube-canvas'),
   chipSsid: $<HTMLSpanElement>('chip-ssid'),
   chipSec: $<HTMLSpanElement>('chip-sec'),
   chipSta: $<HTMLSpanElement>('chip-sta'),
@@ -70,11 +79,29 @@ const ui = {
   driftNote: $<HTMLSpanElement>('drift-note'),
   sync: $<HTMLButtonElement>('sync'),
   staSsid: $<HTMLInputElement>('sta-ssid'),
+  scan: $<HTMLButtonElement>('scan-wifi'),
+  scanList: $<HTMLDivElement>('scan-list'),
   staPassword: $<HTMLInputElement>('sta-password'),
   staStatus: $<HTMLSpanElement>('sta-status'),
   saveSta: $<HTMLButtonElement>('save-sta'),
   effect: $<HTMLSelectElement>('effect'),
   saveEffect: $<HTMLButtonElement>('save-effect'),
+  effectDurations: [
+    $<HTMLInputElement>('effect-dur-1'),
+    $<HTMLInputElement>('effect-dur-2'),
+    $<HTMLInputElement>('effect-dur-3'),
+  ],
+  effectDurationValues: [
+    $<HTMLSpanElement>('effect-dur-value-1'),
+    $<HTMLSpanElement>('effect-dur-value-2'),
+    $<HTMLSpanElement>('effect-dur-value-3'),
+  ],
+  previewEffect: [
+    $<HTMLButtonElement>('preview-effect-1'),
+    $<HTMLButtonElement>('preview-effect-2'),
+    $<HTMLButtonElement>('preview-effect-3'),
+  ],
+  resetEffectDurations: $<HTMLButtonElement>('reset-effect-durations'),
   digits: [
     $<HTMLInputElement>('digit-0'),
     $<HTMLInputElement>('digit-1'),
@@ -84,6 +111,7 @@ const ui = {
   testColon: $<HTMLInputElement>('test-colon'),
   showTest: $<HTMLButtonElement>('show-test'),
   selfTest: $<HTMLButtonElement>('self-test'),
+  offDisplay: $<HTMLButtonElement>('off-display'),
   normalDisplay: $<HTMLButtonElement>('normal-display'),
   csiEnabled: $<HTMLInputElement>('csi-enabled'),
   presence: $<HTMLSpanElement>('presence'),
@@ -106,20 +134,13 @@ function setLink(ok: boolean): void {
   ui.lampText.textContent = ok ? 'ONLINE' : 'OFFLINE'
 }
 
-function setTube(el: HTMLSpanElement, text: string): void {
-  if (el.textContent === text) return
-  el.textContent = text
-  el.classList.remove('swap')
-  void el.offsetWidth
-  el.classList.add('swap')
-}
-
 /* ── 走时偏差 ─────────────────────────────
  * driftMs = 设备时间 - 浏览器时间（毫秒）。
  * 设备只上报到秒，这里用 /api/status 的往返延迟一半做校正，
  * 之后页面里的"设备时间"由浏览器时钟 + driftMs 平滑外推。 */
 let driftMs: number | null = null
 let rtcValid = false
+let tubeClock: TubeClock | null = null
 
 const pad = (n: number): string => String(n).padStart(2, '0')
 const fmtHMS = (d: Date): string =>
@@ -151,18 +172,16 @@ function renderLocalClock(): void {
   if (rtcValid && driftMs !== null) {
     const device = new Date(now.getTime() + driftMs)
     ui.deviceTime.textContent = fmtHMS(device)
-    const hhmm = pad(device.getHours()) + pad(device.getMinutes())
-    setTube(ui.tubes.h1, hhmm.charAt(0))
-    setTube(ui.tubes.h2, hhmm.charAt(1))
-    setTube(ui.tubes.m1, hhmm.charAt(2))
-    setTube(ui.tubes.m2, hhmm.charAt(3))
-    ui.tubes.colon.classList.toggle('on', device.getSeconds() % 2 === 0)
+    tubeClock?.setTime(device.getHours(), device.getMinutes(), device.getSeconds() % 2 === 0)
   }
 }
 setInterval(renderLocalClock, 250)
 
+/** 用户改过 SSID 输入框后，轮询不再覆盖其未保存的编辑 */
+let staSsidTouched = false
+
 function updateStaStatus(s: StatusPayload): void {
-  if (document.activeElement !== ui.staSsid) ui.staSsid.value = s.sta_ssid || ''
+  if (!staSsidTouched && document.activeElement !== ui.staSsid) ui.staSsid.value = s.sta_ssid || ''
   let text: string
   if (!s.sta_configured) {
     text = 'AP-only · 未配置外部 Wi-Fi'
@@ -198,16 +217,30 @@ function updatePresenceStatus(s: StatusPayload): void {
 
 function updateDisplayStatus(s: StatusPayload): void {
   if (document.activeElement !== ui.effect) ui.effect.value = String(s.effect || 0)
+  const durations = s.effect_durations || []
+  ui.effectDurations.forEach((slider, i) => {
+    if (document.activeElement === slider) return
+    const duration = durations[i + 1]
+    if (typeof duration !== 'number' || Number.isNaN(duration)) return
+    slider.value = String(duration)
+    ui.effectDurationValues[i].textContent = fmtDuration(duration)
+  })
   const digits: number[] = s.test_digits || []
   digits.forEach((digit, i) => {
     const input = ui.digits[i]
     if (input !== undefined && document.activeElement !== input) input.value = String(digit)
   })
   ui.testColon.checked = !!s.test_colon
+  /* display_mode: 0 正常 / 1 测试 / 2 自检 / 3 辉光管关闭 */
+  const mode = s.display_mode ?? 0
+  ui.showTest.classList.toggle('active', mode === 1)
+  ui.selfTest.classList.toggle('active', mode === 2)
+  ui.offDisplay.classList.toggle('active', mode === 3)
+  ui.normalDisplay.classList.toggle('active', mode === 0)
 }
 
 function clearTubes(): void {
-  ;[ui.tubes.h1, ui.tubes.h2, ui.tubes.m1, ui.tubes.m2].forEach((el) => setTube(el, '–'))
+  tubeClock?.setBlank()
   ui.deviceTime.textContent = '--:--:--'
 }
 
@@ -291,6 +324,91 @@ ui.saveEffect.addEventListener('click', async () => {
   }
 })
 
+/* ── 特效时长与试玩 ───────────────────────
+ * 滑块松手即保存（POST /api/effect/duration）；
+ * 「试玩」（POST /api/effect/preview）让设备立即完整播放一次，
+ * 不改变已保存的生效特效，播完自动恢复走时显示。 */
+
+const EFFECT_NAMES = ['', '防中毒巡检', '逐位漫游', '数字滚动'] as const
+const EFFECT_DEFAULT_DURATIONS = [0, 1000, 400, 600] as const
+
+function fmtDuration(ms: number): string {
+  return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(2)} s`
+}
+
+function previewErrorText(error: string | undefined): string {
+  if (!error) return '试玩失败'
+  if (error.includes('normal display')) return '请先恢复正常显示（并确保设备时间已同步）再试玩'
+  return error
+}
+
+async function saveEffectDuration(effect: number, durationMs: number): Promise<void> {
+  const r = await fetch('/api/effect/duration', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ effect, duration_ms: durationMs }),
+  })
+  const data = (await r.json()) as ApiResult
+  if (!r.ok) throw new Error(data.error || '保存失败')
+}
+
+ui.effectDurations.forEach((slider, i) => {
+  const effect = i + 1
+  const refreshLabel = (): void => {
+    ui.effectDurationValues[i].textContent = fmtDuration(Number(slider.value))
+  }
+  slider.addEventListener('input', refreshLabel)
+  slider.addEventListener('change', async () => {
+    refreshLabel()
+    const durationMs = Number(slider.value)
+    try {
+      await saveEffectDuration(effect, durationMs)
+      showMessage(`已保存「${EFFECT_NAMES[effect]}」时长 ${fmtDuration(durationMs)}`)
+    } catch (e) {
+      showMessage(e instanceof Error ? e.message : '保存失败', true)
+    }
+  })
+})
+
+ui.previewEffect.forEach((button, i) => {
+  const effect = i + 1
+  button.addEventListener('click', async () => {
+    button.disabled = true
+    showMessage(`正在设备上播放「${EFFECT_NAMES[effect]}」…`)
+    try {
+      const r = await fetch('/api/effect/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ effect }),
+      })
+      const data = (await r.json()) as ApiResult
+      if (!r.ok) throw new Error(previewErrorText(data.error))
+      showMessage(`「${EFFECT_NAMES[effect]}」播放完毕，已恢复走时显示`)
+    } catch (e) {
+      showMessage(e instanceof Error ? e.message : '试玩失败', true)
+    } finally {
+      button.disabled = false
+    }
+  })
+})
+
+ui.resetEffectDurations.addEventListener('click', async () => {
+  ui.resetEffectDurations.disabled = true
+  try {
+    for (let effect = 1; effect <= 3; ++effect) {
+      const durationMs = EFFECT_DEFAULT_DURATIONS[effect]
+      await saveEffectDuration(effect, durationMs)
+      ui.effectDurations[effect - 1].value = String(durationMs)
+      ui.effectDurationValues[effect - 1].textContent = fmtDuration(durationMs)
+    }
+    showMessage('已恢复默认特效时长（1.00 s / 0.40 s / 0.60 s）')
+  } catch (e) {
+    showMessage(e instanceof Error ? e.message : '恢复默认失败', true)
+  } finally {
+    ui.resetEffectDurations.disabled = false
+  }
+})
+
 ui.showTest.addEventListener('click', async () => {
   const digits = testDigits()
   if (digits.some((d) => !Number.isInteger(d) || d < 0 || d > 9)) {
@@ -315,6 +433,16 @@ ui.selfTest.addEventListener('click', async () => {
   }
 })
 
+ui.offDisplay.addEventListener('click', async () => {
+  try {
+    await setDisplayMode('off')
+    showMessage('辉光管已关闭，按「恢复正常显示」重新点亮')
+    void pollStatus()
+  } catch (e) {
+    showMessage(e instanceof Error ? e.message : '显示模式切换失败', true)
+  }
+})
+
 ui.normalDisplay.addEventListener('click', async () => {
   try {
     await setDisplayMode('normal')
@@ -323,6 +451,109 @@ ui.normalDisplay.addEventListener('click', async () => {
   } catch (e) {
     showMessage(e instanceof Error ? e.message : '显示模式切换失败', true)
   }
+})
+
+/* ── 外部 Wi-Fi 扫描 ─────────────────────
+ * GET /api/scan 由固件扫描周围 AP（约 2 秒，期间会暂停 STA 自动重连），
+ * 返回按信号强度排序、同名去重后的列表。 */
+
+let scanBusy = false
+let autoScanDone = false
+
+function rssiClass(rssi: number): string {
+  if (rssi >= -55) return 'great'
+  if (rssi >= -67) return 'good'
+  if (rssi >= -78) return 'fair'
+  return 'weak'
+}
+
+function markSelectedScanRow(): void {
+  const current = ui.staSsid.value.trim()
+  ui.scanList.querySelectorAll<HTMLButtonElement>('.scan-row').forEach((row) => {
+    row.classList.toggle('selected', row.dataset.ssid === current)
+  })
+}
+
+function renderScanList(aps: ScanAp[]): void {
+  const list = ui.scanList
+  list.textContent = ''
+  if (aps.length === 0) {
+    const empty = document.createElement('p')
+    empty.className = 'scan-empty'
+    empty.textContent = '未发现网络，可手动输入 SSID'
+    list.appendChild(empty)
+  }
+  for (const ap of aps) {
+    const row = document.createElement('button')
+    row.type = 'button'
+    row.className = 'scan-row'
+    row.dataset.ssid = ap.ssid
+
+    const bars = document.createElement('span')
+    bars.className = `rssi ${rssiClass(ap.rssi)}`
+    bars.append(...Array.from({ length: 4 }, () => document.createElement('i')))
+
+    const name = document.createElement('span')
+    name.className = 'scan-ssid'
+    name.textContent = ap.ssid
+
+    const meta = document.createElement('span')
+    meta.className = 'scan-meta'
+    meta.textContent = `${ap.auth ? '加密' : '开放'} · ${ap.rssi} dBm`
+
+    row.append(bars, name, meta)
+    row.addEventListener('click', () => {
+      ui.staSsid.value = ap.ssid
+      staSsidTouched = true
+      markSelectedScanRow()
+      ui.staPassword.focus()
+    })
+    list.appendChild(row)
+  }
+  list.hidden = false
+  markSelectedScanRow()
+}
+
+async function runScan(): Promise<void> {
+  if (scanBusy) return
+  scanBusy = true
+  ui.scan.disabled = true
+  const label = ui.scan.textContent
+  ui.scan.textContent = '正在扫描…（约 2 秒）'
+  try {
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => controller.abort(), 20000)
+    const r = await fetch('/api/scan', { cache: 'no-store', signal: controller.signal })
+    clearTimeout(timer)
+    const data = (await r.json()) as ScanPayload
+    if (!r.ok) throw new Error(data.error || '扫描失败')
+    renderScanList(data.aps ?? [])
+    showMessage(`发现 ${data.aps?.length ?? 0} 个网络，点击列表填入 SSID`)
+  } catch (e) {
+    const aborted = e instanceof DOMException && e.name === 'AbortError'
+    showMessage(
+      aborted ? '扫描超时，请重试或手动输入 SSID' :
+      e instanceof Error ? e.message : '扫描失败，可手动输入 SSID',
+      true,
+    )
+  } finally {
+    scanBusy = false
+    ui.scan.disabled = false
+    ui.scan.textContent = label ?? '⟳ 扫描周围网络'
+  }
+}
+
+ui.scan.addEventListener('click', () => void runScan())
+
+// 第一次聚焦 SSID 输入框时自动扫描一次
+ui.staSsid.addEventListener('focus', () => {
+  if (autoScanDone) return
+  autoScanDone = true
+  void runScan()
+})
+ui.staSsid.addEventListener('input', () => {
+  staSsidTouched = true
+  markSelectedScanRow()
 })
 
 ui.saveSta.addEventListener('click', async () => {
@@ -344,6 +575,7 @@ ui.saveSta.addEventListener('click', async () => {
     const data = (await r.json()) as ApiResult
     if (!r.ok) throw new Error(data.error || '保存失败')
     showMessage(data.message || '已保存，设备即将重启')
+    staSsidTouched = false
   } catch (e) {
     showMessage(e instanceof Error ? e.message : '保存失败', true)
     ui.saveSta.disabled = false
@@ -425,25 +657,7 @@ ui.savePassword.addEventListener('click', async () => {
 /* ── 启动 ─────────────────────────────── */
 
 startGlowScene(ui.glowCanvas)
-
-// 辉光管随指针轻微 3D 倾斜，呼应背景视差
-const deck = document.querySelector<HTMLElement>('.tubes')
-if (deck !== null && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-  let tiltRaf = 0
-  window.addEventListener(
-    'pointermove',
-    (e) => {
-      if (tiltRaf !== 0) return
-      const x = (e.clientX / window.innerWidth) * 2 - 1
-      const y = (e.clientY / window.innerHeight) * 2 - 1
-      tiltRaf = requestAnimationFrame(() => {
-        tiltRaf = 0
-        deck.style.transform = `perspective(700px) rotateX(${(-y * 5).toFixed(2)}deg) rotateY(${(x * 7).toFixed(2)}deg)`
-      })
-    },
-    { passive: true },
-  )
-}
+tubeClock = startTubeClock(ui.tubeCanvas)
 
 void pollStatus()
 setInterval(() => void pollStatus(), 1000)

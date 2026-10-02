@@ -253,137 +253,22 @@ body::after {
 /* ── 辉光管 ───────────────────────────── */
 
 .tubes {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  gap: 11px;
-  padding: 22px 0 8px;
-  transform-style: preserve-3d;
-  transition: transform 0.2s ease-out;
-  will-change: transform;
+  padding: 14px 0 10px;
 }
 
-.tube {
-  position: relative;
-  width: 62px;
-  height: 98px;
-  border-radius: 14px 14px 9px 9px;
-  border: 1px solid #4a3820;
-  background:
-    radial-gradient(130% 100% at 50% 0%, rgba(255, 158, 61, 0.14) 0%, rgba(255, 158, 61, 0) 55%),
-    linear-gradient(180deg, #251a0d 0%, #1a1209 55%, #140d06 100%);
-  box-shadow:
-    inset 0 0 20px rgba(0, 0, 0, 0.55),
-    inset 0 0 14px rgba(255, 158, 61, 0.07),
-    0 6px 16px rgba(0, 0, 0, 0.45);
+/* three.js 立体辉光管时钟画布 */
+.tube-canvas {
+  display: block;
+  width: 100%;
+  height: 220px;
+  min-height: 190px;
 }
 
-/* 玻璃反光 */
-.tube::before {
-  content: '';
-  position: absolute;
-  inset: 1px;
-  border-radius: inherit;
-  background: linear-gradient(
-    112deg,
-    rgba(255, 255, 255, 0.1) 0%,
-    rgba(255, 255, 255, 0.02) 26%,
-    rgba(255, 255, 255, 0) 42%
-  );
-  pointer-events: none;
-}
-
-/* 底座胶木帽 */
-.tube::after {
-  content: '';
-  position: absolute;
-  left: 14%;
-  right: 14%;
-  bottom: -8px;
-  height: 7px;
-  border-radius: 4px;
-  border: 1px solid #3b2d1a;
-  background: linear-gradient(180deg, #332514, #1a1209);
-}
-
-.tube-digit {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  font-family: var(--mono);
-  font-size: 54px;
-  font-weight: 600;
-  color: #ffb35e;
-  text-shadow:
-    0 0 4px rgba(255, 190, 100, 0.9),
-    0 0 14px rgba(255, 150, 50, 0.65),
-    0 0 38px rgba(255, 120, 20, 0.4);
-}
-
-/* 未点亮数字的残影（网栅微微透光） */
-.tube-digit::before {
-  content: '8';
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  opacity: 0.06;
-  text-shadow: none;
-}
-
-.tube-digit.swap {
-  animation: nixie-swap 0.32s ease-out;
-}
-
-@keyframes nixie-swap {
-  0% {
-    opacity: 0.08;
-    filter: blur(5px);
-  }
-  60% {
-    opacity: 1;
-    filter: blur(0);
-    text-shadow:
-      0 0 8px rgba(255, 224, 160, 1),
-      0 0 26px rgba(255, 160, 60, 0.85),
-      0 0 52px rgba(255, 120, 20, 0.5);
-  }
-  100% {
-    filter: blur(0);
+@media (max-width: 420px) {
+  .tube-canvas {
+    height: 198px;
   }
 }
-
-.tube-colon {
-  font-family: var(--mono);
-  font-size: 42px;
-  font-weight: 700;
-  color: #ffb35e;
-  text-shadow:
-    0 0 10px rgba(255, 150, 50, 0.7),
-    0 0 26px rgba(255, 120, 20, 0.4);
-  opacity: 0.12;
-  margin: 0 -2px;
-  transform: translateY(-6px);
-}
-
-.tube-colon.on {
-  opacity: 1;
-}
-
-@media (max-width: 400px) {
-  .tube {
-    width: 54px;
-    height: 86px;
-  }
-  .tube-digit {
-    font-size: 46px;
-  }
-  .tube-colon {
-    font-size: 36px;
-  }
-}
-
 /* ── 走时校准 ─────────────────────────── */
 
 .clock-grid {
@@ -642,6 +527,207 @@ select:focus {
 
 .btn-row .btn {
   margin-top: 0;
+}
+
+/* 三键行（自检 / 关闭辉光管 / 恢复正常显示），窄屏退化为两列换行 */
+.btn-row-3 {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+@media (max-width: 420px) {
+  .btn-row-3 {
+    grid-template-columns: 1fr 1fr;
+  }
+  .btn-row-3 .btn:last-child {
+    grid-column: 1 / -1;
+  }
+}
+
+/* 当前生效的显示模式按钮 */
+.btn.active {
+  border-color: #8a5a1d;
+  color: var(--glow-hi);
+  box-shadow:
+    0 0 12px rgba(255, 158, 61, 0.25),
+    inset 0 0 8px rgba(255, 158, 61, 0.1);
+}
+
+/* ── Wi-Fi 扫描列表 ───────────────────── */
+
+.btn-scan {
+  margin-top: 8px;
+  padding: 9px 14px;
+  font-size: 0.85rem;
+}
+
+.scan-list {
+  margin-top: 8px;
+  border: 1px solid var(--edge-soft);
+  border-radius: 9px;
+  background: rgba(0, 0, 0, 0.28);
+  max-height: 216px;
+  overflow-y: auto;
+}
+
+.scan-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--edge-soft);
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 0.88rem;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s;
+}
+
+.scan-row:last-child {
+  border-bottom: 0;
+}
+
+.scan-row:hover {
+  background: rgba(255, 158, 61, 0.08);
+}
+
+.scan-row:focus-visible {
+  outline: 2px solid var(--glow);
+  outline-offset: -2px;
+}
+
+.scan-row.selected {
+  background: rgba(255, 158, 61, 0.14);
+  box-shadow: inset 2px 0 0 var(--glow);
+}
+
+.scan-ssid {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scan-meta {
+  flex: none;
+  font-size: 0.7rem;
+  color: var(--ink-dim);
+  white-space: nowrap;
+}
+
+.scan-empty {
+  margin: 0;
+  padding: 12px;
+  font-size: 0.8rem;
+  color: var(--ink-faint);
+}
+
+/* 信号强度柱：按 rssi 分档点亮 */
+.rssi {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  width: 18px;
+  height: 14px;
+  flex: none;
+}
+
+.rssi i {
+  width: 3px;
+  border-radius: 1px;
+  background: #4a3b24;
+}
+
+.rssi i:nth-child(1) { height: 4px; }
+.rssi i:nth-child(2) { height: 7px; }
+.rssi i:nth-child(3) { height: 10px; }
+.rssi i:nth-child(4) { height: 13px; }
+
+.rssi.great i {
+  background: var(--green);
+  box-shadow: 0 0 6px rgba(147, 217, 130, 0.45);
+}
+
+.rssi.good i:nth-child(-n + 3) {
+  background: var(--green);
+}
+
+.rssi.fair i:nth-child(-n + 2) {
+  background: var(--amber);
+}
+
+.rssi.weak i:nth-child(-n + 1) {
+  background: var(--red);
+}
+
+/* ── 特效时长调节 ─────────────────────── */
+
+.effect-tune {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.effect-row {
+  border: 1px solid var(--edge-soft);
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.28);
+  padding: 10px 12px 6px;
+}
+
+.effect-row-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.effect-name {
+  font-size: 0.86rem;
+  letter-spacing: 0.03em;
+  color: var(--ink);
+}
+
+.effect-dur {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--amber);
+  white-space: nowrap;
+}
+
+.btn-mini {
+  width: auto;
+  margin-top: 0;
+  padding: 6px 12px;
+  font-size: 0.76rem;
+  border-radius: 8px;
+}
+
+.effect-slider {
+  width: 100%;
+  height: 26px;
+  margin: 2px 0 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  accent-color: var(--glow);
+  cursor: pointer;
+}
+
+.effect-slider:focus {
+  outline: none;
+  box-shadow: none;
+}
+
+.effect-slider:focus-visible {
+  outline: 2px solid var(--glow);
+  outline-offset: 4px;
+  border-radius: 4px;
 }
 
 /* ── 文本与杂项 ───────────────────────── */

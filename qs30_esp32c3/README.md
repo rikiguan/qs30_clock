@@ -27,9 +27,9 @@ npm install
 npm run build   # 生成 main/root.html.gz
 ```
 
-为节省 flash，固件只内嵌 gzip 版，`/` 路由固定带 `Content-Encoding: gzip` 返回；浏览器和强制门户 WebView 都默认发送 `Accept-Encoding: gzip`，直接可用。用 curl 等工具调试时需加 `--compressed` 参数。页面为辉光管复古风格：顶部以 CSS 辉光模拟 QS30 管子实时显示设备时间，"走时校准"面板每秒轮询 `/api/status`，实时显示浏览器时间、设备时间及两者的差值（已按请求往返延迟校正，秒级量化误差 ±0.5 s），并按偏差大小以绿/黄/红提示是否需要同步。
+为节省 flash，固件只内嵌 gzip 版，`/` 路由固定带 `Content-Encoding: gzip` 返回；浏览器和强制门户 WebView 都默认发送 `Accept-Encoding: gzip`，直接可用。用 curl 等工具调试时需加 `--compressed` 参数。页面为辉光管复古风格："走时校准"面板每秒轮询 `/api/status`，实时显示浏览器时间、设备时间及两者的差值（已按请求往返延迟校正，秒级量化误差 ±0.5 s），并按偏差大小以绿/黄/红提示是否需要同步。
 
-背景使用 three.js 渲染"辉光尘埃"粒子场景（暖橙粒子上浮闪烁 + 透视地网，随指针视差），tree-shaking 后单文件约 536 KiB、gzip 约 136 KiB。无 WebGL、页面处于 `prefers-reduced-motion` 或后台标签页时自动降级/暂停渲染，实际渲染约 30 fps 以省电。
+背景使用 three.js：顶部"设备时间"是一组按实机 QS30 球形泡照片程序化建模的 3D 辉光管——拉丝铝面板开孔安装四只玻璃泡，泡内蜂窝网栅 + 按景深堆叠的数字薄片（未点亮的留残影），中缝两只氖泡作冒号，面板下沿蓝色灯带，随指针视差；全页另有暖橙辉光尘埃粒子。数字换位带过辉动画，无 WebGL、`prefers-reduced-motion` 或后台标签页时自动降级/暂停渲染，实际渲染约 30 fps 以省电。tree-shaking 后单文件约 596 KiB、gzip 约 154 KiB。
 
 **分区表**：默认 1 MB app 分区装不下 three.js 版页面，工程改用自定义 `partitions.csv`（factory 扩到 1984 KB，`sdkconfig.defaults` 已设 `CONFIG_PARTITION_TABLE_CUSTOM`）。nvs/phy 偏移不变，扩容不丢失已保存的配置；但烧录时必须连同新分区表一起烧（`idf.py flash` 会自动处理，单独只烧 app 会因超出旧分区大小而失败）。
 
@@ -54,12 +54,13 @@ npm run build   # 生成 main/root.html.gz
 - `POST /api/time`：发送 `{year,month,day,hour,minute,second}`，写入并校验 PCF8563。
 - `POST /api/ap`：发送 `{password}`；空字符串清除密码，8–63 字节字符串启用 WPA2。
 - `POST /api/sta`：发送 `{ssid,password}`；SSID 为空清除外部 Wi-Fi 并切换 AP-only，密码为空表示开放网络，保存后重启应用新模式。
+- `GET /api/scan`：扫描周围 AP（约 2 秒），返回按信号强度排序、同名去重后的 `{aps:[{ssid,rssi,auth}]}`；AP-only 模式下会临时切换 APSTA，扫描期间暂停 STA 自动重连。
 - `POST /api/csi`：发送 `{enabled:true}` 或 `{enabled:false}`，运行时切换并保存 CSI 人体检测。
 - `POST /api/effect`：发送 `{effect:0-3,enabled:true|false}`；`1` 为防中毒巡检，`2` 为逐位漫游，`3` 为数字滚动，设置会保存。
-- `POST /api/display`：发送 `{mode:"test",digits:[0,1,2,3],colon:true}` 手动显示四位数字；`{mode:"self_test"}` 执行 0–9 自检；`{mode:"normal"}` 恢复时钟显示。
+- `POST /api/display`：发送 `{mode:"test",digits:[0,1,2,3],colon:true}` 手动显示四位数字；`{mode:"self_test"}` 执行 0–9 自检；`{mode:"off"}` 关闭辉光管（数码全灭并切断高压）；`{mode:"normal"}` 恢复时钟显示。
 
 RTC 无效、I²C 通信失败或时间写入失败时，正常显示会清空并关闭高压；测试模式和自检模式可用于无 RTC 时检查辉光管。CSI 检测开启但尚未校准、没有收到数据或判定无人时也会关闭高压。固件不使用 NTP；网页发送的是手机当前本地时间。
 
 ## 安全上电顺序
 
-固件启动后先将 HVEN 置为关闭、OE# 拉高并清空 74HC595，再启用 595 输出，随后初始化 RTC、按键和网络。只有读取到合法 RTC 时间且网络服务启动完成后才开启高压；网络服务就绪时 GPIO0 指示灯点亮。首次接线调试时应先断开高压，只检查 74HC595 位序，再进行带高压测试。
+固件启动后先将 HVEN 置为关闭、OE# 拉高并清空 74HC595，随后初始化 RTC、按键和网络。只有读取到合法 RTC 时间且网络服务启动完成后才开启高压并启用 595 输出；网络服务就绪时 GPIO0 指示灯点亮。首次接线调试时应先断开高压，只检查 74HC595 位序，再进行带高压测试。

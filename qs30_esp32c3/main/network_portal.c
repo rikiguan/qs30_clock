@@ -33,6 +33,7 @@ static bool s_sta_configured;
 static bool s_sta_connected;
 static httpd_handle_t s_http_server;
 static bool s_restart_pending;
+static bool s_scan_in_progress;
 
 static void delayed_restart_task(void *argument);
 
@@ -71,7 +72,8 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
         wifi_event_sta_disconnected_t *event = event_data;
         sta_disconnected();
         ESP_LOGW(TAG, "STA disconnected, reason=%d", event->reason);
-        if (s_sta_configured) {
+        /* Paused while a portal-triggered scan owns the radio. */
+        if (s_sta_configured && !s_scan_in_progress) {
             esp_wifi_connect();
         }
     }
@@ -170,6 +172,15 @@ static esp_err_t status_handler(httpd_req_t *request)
     cJSON_AddStringToObject(response, "sta_ssid", s_sta_ssid);
     cJSON_AddStringToObject(response, "sta_ip", s_sta_ip);
     cJSON_AddNumberToObject(response, "effect", app_clock_get_effect());
+    cJSON *durations = cJSON_CreateArray();
+    if (durations != NULL) {
+        for (int i = 0; i <= APP_CLOCK_EFFECT_SLOT_MACHINE; ++i) {
+            cJSON_AddItemToArray(durations,
+                                 cJSON_CreateNumber(app_clock_get_effect_duration(
+                                     (app_clock_effect_t)i)));
+        }
+        cJSON_AddItemToObject(response, "effect_durations", durations);
+    }
     cJSON_AddNumberToObject(response, "display_mode", app_clock_get_display_mode());
     uint8_t test_digits[4] = { 0 };
     bool test_colon = false;
@@ -312,6 +323,136 @@ static esp_err_t sta_handler(httpd_req_t *request)
     return err;
 }
 
+/* GET /api/scan: scan the surroundings and report the strongest AP per SSID.
+ * The radio hops channels for the duration, so an in-flight STA reconnect is
+ * paused; the portal AP itself keeps running in APSTA mode throughout. */
+static esp_err_t scan_handler(httpd_req_t *request)
+{
+    cJSON *response = cJSON_CreateObject();
+    cJSON *aps = response == NULL ? NULL : cJSON_CreateArray();
+    if (response == NULL || aps == NULL) {
+        cJSON_Delete(response);
+        cJSON_Delete(aps);
+        return ESP_ERR_NO_MEM;
+    }
+    cJSON_AddItemToObject(response, "aps", aps);
+
+    if (s_scan_in_progress) {
+        cJSON_AddStringToObject(response, "error", "scan already in progress");
+        esp_err_t err = send_json(request, "503 Service Unavailable", response);
+        cJSON_Delete(response);
+        return err;
+    }
+
+    wifi_mode_t mode;
+    esp_err_t err = esp_wifi_get_mode(&mode);
+    if (err != ESP_OK) {
+        cJSON_AddStringToObject(response, "error", "Wi-Fi is not ready");
+        err = send_json(request, "503 Service Unavailable", response);
+        cJSON_Delete(response);
+        return err;
+    }
+    /* Only the station interface can scan; enabling APSTA keeps the AP up. */
+    if (mode == WIFI_MODE_AP) {
+        err = esp_wifi_set_mode(WIFI_MODE_APSTA);
+        if (err != ESP_OK) {
+            cJSON_AddStringToObject(response, "error", "cannot enable scanning interface");
+            esp_err_t response_err = send_json(request, "500 Internal Server Error", response);
+            cJSON_Delete(response);
+            return response_err;
+        }
+    }
+
+    s_scan_in_progress = true;
+    bool resume_reconnect = false;
+    if (s_sta_configured && !s_sta_connected) {
+        /* Abort a retrying STA so its connecting state cannot block the scan. */
+        (void)esp_wifi_disconnect();
+        resume_reconnect = true;
+    }
+
+    wifi_scan_config_t scan_config = {
+        .ssid = NULL,
+        .bssid = NULL,
+        .channel = 0,
+        .show_hidden = false,
+        .scan_type = WIFI_SCAN_TYPE_ACTIVE,
+        .scan_time.active = { .min = 0, .max = 120 },
+    };
+    esp_err_t scan_err = esp_wifi_scan_start(&scan_config, true);
+    /* A just-aborted connection attempt can keep the driver busy briefly;
+     * wait and retry instead of failing the request. */
+    for (uint8_t retry = 0; scan_err == ESP_ERR_WIFI_STATE && retry < 10; ++retry) {
+        vTaskDelay(pdMS_TO_TICKS(200));
+        scan_err = esp_wifi_scan_start(&scan_config, true);
+    }
+    s_scan_in_progress = false;
+    if (resume_reconnect) {
+        (void)esp_wifi_connect();
+    }
+
+    if (scan_err != ESP_OK) {
+        ESP_LOGW(TAG, "Wi-Fi scan failed: %s", esp_err_to_name(scan_err));
+        cJSON_AddStringToObject(response, "error", "Wi-Fi scan failed");
+        err = send_json(request, "500 Internal Server Error", response);
+        cJSON_Delete(response);
+        return err;
+    }
+
+    uint16_t count = 20;
+    wifi_ap_record_t *records = calloc(count, sizeof(*records));
+    if (records == NULL) {
+        cJSON_AddStringToObject(response, "error", "out of memory");
+        err = send_json(request, "500 Internal Server Error", response);
+        cJSON_Delete(response);
+        return err;
+    }
+    if (esp_wifi_scan_get_ap_records(&count, records) == ESP_OK) {
+        /* Sort by signal strength, then keep one entry per SSID. */
+        for (uint16_t i = 1; i < count; ++i) {
+            wifi_ap_record_t key = records[i];
+            uint16_t j = i;
+            while (j > 0 && records[j - 1].rssi < key.rssi) {
+                records[j] = records[j - 1];
+                --j;
+            }
+            records[j] = key;
+        }
+        for (uint16_t i = 0; i < count; ++i) {
+            char ssid[33];
+            strlcpy(ssid, (const char *)records[i].ssid, sizeof(ssid));
+            if (ssid[0] == '\0') {
+                continue; /* hidden networks are typed manually instead */
+            }
+            bool duplicate = false;
+            cJSON *item = NULL;
+            cJSON_ArrayForEach(item, aps) {
+                cJSON *seen = cJSON_GetObjectItemCaseSensitive(item, "ssid");
+                if (cJSON_IsString(seen) && seen->valuestring != NULL &&
+                    strcmp(seen->valuestring, ssid) == 0) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (duplicate) {
+                continue;
+            }
+            cJSON *ap = cJSON_CreateObject();
+            if (ap == NULL) {
+                break;
+            }
+            cJSON_AddStringToObject(ap, "ssid", ssid);
+            cJSON_AddNumberToObject(ap, "rssi", records[i].rssi);
+            cJSON_AddBoolToObject(ap, "auth", records[i].authmode != WIFI_AUTH_OPEN);
+            cJSON_AddItemToArray(aps, ap);
+        }
+    }
+    free(records);
+    err = send_json(request, "200 OK", response);
+    cJSON_Delete(response);
+    return err;
+}
+
 static esp_err_t effect_handler(httpd_req_t *request)
 {
     cJSON *body = NULL;
@@ -356,6 +497,99 @@ static esp_err_t effect_handler(httpd_req_t *request)
     return err;
 }
 
+/* POST /api/effect/duration：保存某种特效的播放时长（毫秒） */
+static esp_err_t effect_duration_handler(httpd_req_t *request)
+{
+    cJSON *body = NULL;
+    esp_err_t err = read_json_body(request, &body);
+    cJSON *response = cJSON_CreateObject();
+    if (response == NULL) {
+        cJSON_Delete(body);
+        return ESP_ERR_NO_MEM;
+    }
+    int effect = 0;
+    int duration_ms = 0;
+    bool valid = err == ESP_OK && body != NULL && json_integer(body, "effect", &effect) &&
+                 json_integer(body, "duration_ms", &duration_ms) &&
+                 effect >= APP_CLOCK_EFFECT_ANTI_POISON &&
+                 effect <= APP_CLOCK_EFFECT_SLOT_MACHINE &&
+                 duration_ms >= APP_CLOCK_EFFECT_DURATION_MIN_MS &&
+                 duration_ms <= APP_CLOCK_EFFECT_DURATION_MAX_MS;
+    if (!valid) {
+        cJSON_AddStringToObject(response, "error",
+                                "effect must be 1-3 and duration_ms must be 100-5000");
+        err = send_json(request, "400 Bad Request", response);
+        cJSON_Delete(response);
+        cJSON_Delete(body);
+        return err;
+    }
+    cJSON_Delete(body);
+    app_clock_effect_t effect_id = (app_clock_effect_t)effect;
+    uint16_t previous = app_clock_get_effect_duration(effect_id);
+    app_clock_set_effect_duration(effect_id, (uint16_t)duration_ms);
+    uint16_t durations[SETTINGS_EFFECT_DURATION_COUNT];
+    for (int i = 0; i < SETTINGS_EFFECT_DURATION_COUNT; ++i) {
+        durations[i] = app_clock_get_effect_duration((app_clock_effect_t)(i + 1));
+    }
+    err = settings_set_effect_durations(durations);
+    if (err != ESP_OK) {
+        app_clock_set_effect_duration(effect_id, previous);
+        cJSON_AddStringToObject(response, "error", "failed to save effect duration");
+        esp_err_t response_err = send_json(request, "500 Internal Server Error", response);
+        cJSON_Delete(response);
+        return response_err;
+    }
+    cJSON_AddBoolToObject(response, "ok", true);
+    cJSON_AddNumberToObject(response, "effect", effect);
+    cJSON_AddNumberToObject(response, "duration_ms", duration_ms);
+    err = send_json(request, "200 OK", response);
+    cJSON_Delete(response);
+    return err;
+}
+
+/* POST /api/effect/preview：立即在辉光管上播放一次特效（不改变已保存的选择） */
+static esp_err_t effect_preview_handler(httpd_req_t *request)
+{
+    cJSON *body = NULL;
+    esp_err_t err = read_json_body(request, &body);
+    cJSON *response = cJSON_CreateObject();
+    if (response == NULL) {
+        cJSON_Delete(body);
+        return ESP_ERR_NO_MEM;
+    }
+    int effect = 0;
+    bool valid = err == ESP_OK && body != NULL && json_integer(body, "effect", &effect) &&
+                 effect >= APP_CLOCK_EFFECT_ANTI_POISON &&
+                 effect <= APP_CLOCK_EFFECT_SLOT_MACHINE;
+    if (!valid) {
+        cJSON_AddStringToObject(response, "error", "effect must be 1-3");
+        err = send_json(request, "400 Bad Request", response);
+        cJSON_Delete(response);
+        cJSON_Delete(body);
+        return err;
+    }
+    cJSON_Delete(body);
+    err = app_clock_trigger_effect((app_clock_effect_t)effect);
+    if (err == ESP_ERR_INVALID_ARG) {
+        cJSON_AddStringToObject(response, "error", "effect must be 1-3");
+        err = send_json(request, "400 Bad Request", response);
+        cJSON_Delete(response);
+        return err;
+    }
+    if (err != ESP_OK) {
+        cJSON_AddStringToObject(response, "error",
+                                "preview needs normal display mode and a valid clock time");
+        err = send_json(request, "409 Conflict", response);
+        cJSON_Delete(response);
+        return err;
+    }
+    cJSON_AddBoolToObject(response, "ok", true);
+    cJSON_AddNumberToObject(response, "effect", effect);
+    err = send_json(request, "200 OK", response);
+    cJSON_Delete(response);
+    return err;
+}
+
 static esp_err_t display_handler(httpd_req_t *request)
 {
     cJSON *body = NULL;
@@ -367,7 +601,7 @@ static esp_err_t display_handler(httpd_req_t *request)
     }
     cJSON *mode_item = body == NULL ? NULL : cJSON_GetObjectItemCaseSensitive(body, "mode");
     if (err != ESP_OK || body == NULL || !cJSON_IsString(mode_item) || mode_item->valuestring == NULL) {
-        cJSON_AddStringToObject(response, "error", "mode must be normal, test, or self_test");
+        cJSON_AddStringToObject(response, "error", "mode must be normal, test, self_test, or off");
         err = send_json(request, "400 Bad Request", response);
         cJSON_Delete(response);
         cJSON_Delete(body);
@@ -376,8 +610,11 @@ static esp_err_t display_handler(httpd_req_t *request)
 
     if (strcmp(mode_item->valuestring, "normal") == 0) {
         app_clock_set_test_mode(false, NULL, false);
+        app_clock_set_display_off(false);
     } else if (strcmp(mode_item->valuestring, "self_test") == 0) {
         app_clock_start_self_test();
+    } else if (strcmp(mode_item->valuestring, "off") == 0) {
+        app_clock_set_display_off(true);
     } else if (strcmp(mode_item->valuestring, "test") == 0) {
         cJSON *digits_item = cJSON_GetObjectItemCaseSensitive(body, "digits");
         cJSON *colon_item = cJSON_GetObjectItemCaseSensitive(body, "colon");
@@ -404,7 +641,7 @@ static esp_err_t display_handler(httpd_req_t *request)
         }
         app_clock_set_test_mode(true, digits, cJSON_IsTrue(colon_item));
     } else {
-        cJSON_AddStringToObject(response, "error", "mode must be normal, test, or self_test");
+        cJSON_AddStringToObject(response, "error", "mode must be normal, test, self_test, or off");
         err = send_json(request, "400 Bad Request", response);
         cJSON_Delete(response);
         cJSON_Delete(body);
@@ -539,7 +776,10 @@ static esp_err_t start_http_server(void)
     const httpd_uri_t status = { .uri = "/api/status", .method = HTTP_GET, .handler = status_handler };
     const httpd_uri_t csi = { .uri = "/api/csi", .method = HTTP_POST, .handler = csi_handler };
     const httpd_uri_t sta = { .uri = "/api/sta", .method = HTTP_POST, .handler = sta_handler };
+    const httpd_uri_t scan = { .uri = "/api/scan", .method = HTTP_GET, .handler = scan_handler };
     const httpd_uri_t effect = { .uri = "/api/effect", .method = HTTP_POST, .handler = effect_handler };
+    const httpd_uri_t effect_duration = { .uri = "/api/effect/duration", .method = HTTP_POST, .handler = effect_duration_handler };
+    const httpd_uri_t effect_preview = { .uri = "/api/effect/preview", .method = HTTP_POST, .handler = effect_preview_handler };
     const httpd_uri_t display = { .uri = "/api/display", .method = HTTP_POST, .handler = display_handler };
     const httpd_uri_t time = { .uri = "/api/time", .method = HTTP_POST, .handler = time_handler };
     const httpd_uri_t ap = { .uri = "/api/ap", .method = HTTP_POST, .handler = ap_handler };
@@ -547,7 +787,10 @@ static esp_err_t start_http_server(void)
     httpd_register_uri_handler(s_http_server, &status);
     httpd_register_uri_handler(s_http_server, &csi);
     httpd_register_uri_handler(s_http_server, &sta);
+    httpd_register_uri_handler(s_http_server, &scan);
     httpd_register_uri_handler(s_http_server, &effect);
+    httpd_register_uri_handler(s_http_server, &effect_duration);
+    httpd_register_uri_handler(s_http_server, &effect_preview);
     httpd_register_uri_handler(s_http_server, &display);
     httpd_register_uri_handler(s_http_server, &time);
     httpd_register_uri_handler(s_http_server, &ap);
