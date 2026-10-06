@@ -92,6 +92,8 @@ const ui = {
   normalDisplay: $<HTMLButtonElement>('normal-display'),
   password: $<HTMLInputElement>('password'),
   savePassword: $<HTMLButtonElement>('save-password'),
+  apSsid: $<HTMLInputElement>('ap-ssid'),
+  saveSsid: $<HTMLButtonElement>('save-ssid'),
 }
 
 let toastTimer: number | undefined
@@ -109,6 +111,8 @@ let displayedDigits: number[] = [0, 0, 0, 0]
 let displayedColon = false
 let effectDraftDirty = false
 let testDraftDirty = false
+/** 首次拿到 /api/status 后把当前热点名称回填进输入框，只做一次，避免覆盖用户编辑 */
+let ssidPrefilled = false
 ui.effect.addEventListener('change', () => { effectDraftDirty = true })
 ui.digits.forEach((input) => input.addEventListener('input', () => { testDraftDirty = true }))
 ui.testColon.addEventListener('change', () => { testDraftDirty = true })
@@ -269,6 +273,10 @@ async function pollStatus(): Promise<void> {
   }
   renderDrift()
 
+  if (!ssidPrefilled && s.ssid && document.activeElement !== ui.apSsid) {
+    ui.apSsid.value = s.ssid
+    ssidPrefilled = true
+  }
   ui.chipSsid.textContent = `AP · ${s.ssid || '未知'}`
   ui.chipSec.textContent = s.secured ? 'WPA2 加密' : '开放热点'
   updateDisplayStatus(s)
@@ -479,9 +487,39 @@ ui.sync.addEventListener('click', async () => {
   }
 })
 
+function byteLength(text: string): number {
+  return new TextEncoder().encode(text).length
+}
+
+ui.saveSsid.addEventListener('click', async () => {
+  const ssid = ui.apSsid.value
+  if (byteLength(ssid) > 32) {
+    showMessage('热点名称最长 32 字节（约 10 个汉字）', true)
+    return
+  }
+  const target = ssid ? `「${ssid}」` : '默认热点名称'
+  if (!confirm(`把热点名称改为${target}并重启热点？`)) return
+  ui.saveSsid.disabled = true
+  showMessage('正在保存热点名称…')
+  try {
+    const r = await fetch('/api/ap', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ssid }),
+    })
+    const data = (await r.json()) as ApiResult
+    if (!r.ok) throw new Error(data.error || '保存失败')
+    showMessage(`已保存，设备约 2 秒后重启，请重新连接${target}`)
+  } catch (e) {
+    showMessage(e instanceof Error ? e.message : '保存失败', true)
+  } finally {
+    ui.saveSsid.disabled = false
+  }
+})
+
 ui.savePassword.addEventListener('click', async () => {
   const password = ui.password.value
-  if (password && new TextEncoder().encode(password).length < 8) {
+  if (password && byteLength(password) < 8) {
     showMessage('密码至少需要 8 个字节', true)
     return
   }

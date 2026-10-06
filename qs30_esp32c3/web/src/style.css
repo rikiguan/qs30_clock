@@ -141,6 +141,8 @@ select { appearance: none; padding-right: 32px; background-image: linear-gradien
 .network-panel { display: grid; grid-template-columns: 1fr 1.55fr; align-items: center; gap: 32px; margin-top: 16px; }
 .network-copy .panel-head { margin-bottom: 10px; }
 .network-copy .hint { margin-left: 26px; }
+.network-settings { display: grid; gap: 18px; }
+.network-settings .field-label { margin: 0; }
 footer { display: flex; justify-content: space-between; gap: 12px; padding: 24px 2px 0; color: var(--ink-faint); font: 9px/1.8 var(--mono); letter-spacing: .9px; }
 .footer-dot { padding: 0 7px; color: #a3a48c; }
 .toast { position: fixed; z-index: 10; left: 50%; bottom: max(24px, env(safe-area-inset-bottom)); transform: translate(-50%, 12px); max-width: min(90vw, 460px); padding: 13px 19px; background: #2a2d22; border: 1px solid #656b50; border-radius: 10px; box-shadow: 0 12px 40px #0007; color: var(--ink); opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s; font-size: 12px; }

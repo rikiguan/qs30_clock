@@ -6,6 +6,7 @@
 
 #define SETTINGS_NAMESPACE "qs30"
 #define SETTINGS_PASSWORD_KEY "ap_pass"
+#define SETTINGS_SSID_KEY "ap_ssid"
 #define SETTINGS_DISPLAY_EFFECT_KEY "display_effect"
 #define SETTINGS_EFFECT_DURATIONS_KEY "effect_dur"
 
@@ -68,6 +69,62 @@ esp_err_t settings_set_ap_password(const char *password)
 esp_err_t settings_clear_ap_password(void)
 {
     return settings_set_ap_password("");
+}
+
+esp_err_t settings_get_ap_ssid(char *ssid, size_t buffer_size)
+{
+    if (ssid == NULL || buffer_size == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    ssid[0] = '\0';
+
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(SETTINGS_NAMESPACE, NVS_READONLY, &handle);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        return ESP_OK;
+    }
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    size_t required_size = buffer_size;
+    err = nvs_get_str(handle, SETTINGS_SSID_KEY, ssid, &required_size);
+    nvs_close(handle);
+    if (err == ESP_ERR_NVS_NOT_FOUND) {
+        ssid[0] = '\0';
+        return ESP_OK;
+    }
+    return err;
+}
+
+esp_err_t settings_set_ap_ssid(const char *ssid)
+{
+    if (ssid == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    size_t length = strlen(ssid);
+    if (length > SETTINGS_AP_SSID_MAX_BYTES) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(SETTINGS_NAMESPACE, NVS_READWRITE, &handle);
+    if (err != ESP_OK) {
+        return err;
+    }
+    if (length == 0) {
+        err = nvs_erase_key(handle, SETTINGS_SSID_KEY);
+        if (err == ESP_ERR_NVS_NOT_FOUND) {
+            err = ESP_OK;
+        }
+    } else {
+        err = nvs_set_str(handle, SETTINGS_SSID_KEY, ssid);
+    }
+    if (err == ESP_OK) {
+        err = nvs_commit(handle);
+    }
+    nvs_close(handle);
+    return err;
 }
 
 esp_err_t settings_get_display_effect(uint8_t *effect, bool *enabled)

@@ -11,9 +11,9 @@ idf.py build
 idf.py -p /dev/ttyACM0 flash monitor
 ```
 
-首次启动会建立开放热点 `QS30-Clock-XXXX`（XXXX 是 SoftAP MAC 的最后两字节），手机连接后访问 [http://192.168.4.1/](http://192.168.4.1/)。网页可同步手机当前本地时间和设置 AP 密码。密码为空表示开放热点，非空密码必须为 8–63 字节；保存 AP 密码后设备约 2 秒重启。
+首次启动会建立开放热点 `QS30-Clock-XXXX`（XXXX 是 SoftAP MAC 的最后两字节），手机连接后访问 [http://192.168.4.1/](http://192.168.4.1/)。网页可同步手机当前本地时间、修改热点名称（SSID）和设置 AP 密码。热点名称为 1–32 字节，清空保存后恢复默认名称；密码为空表示开放热点，非空密码必须为 8–63 字节；保存任意一项后设备约 2 秒重启。
 
-长按 GPIO9 约 8 秒会清除 AP 密码并重启，RTC 时间不会被清除。GPIO9 是 ESP32-C3 启动绑带引脚，上电或复位时不要按住按键，否则芯片可能进入下载模式。
+长按 GPIO9 约 8 秒会恢复默认热点名称并清除 AP 密码，然后重启，RTC 时间不会被清除。GPIO9 是 ESP32-C3 启动绑带引脚，上电或复位时不要按住按键，否则芯片可能进入下载模式。
 
 ## 网页控制台（web/）
 
@@ -54,7 +54,7 @@ npm run build   # 生成 main/root.html.gz
 
 - `GET /api/status`：返回 RTC 有效性、日期时间和设备 AP 信息。
 - `POST /api/time`：发送 `{year,month,day,hour,minute,second}`，写入并校验 PCF8563。
-- `POST /api/ap`：发送 `{password}`；空字符串清除密码，8–63 字节字符串启用 WPA2。
+- `POST /api/ap`：发送 `{ssid}`、`{password}` 或两者，只更新出现的字段；`ssid` 为 1–32 字节的新热点名称，空字符串恢复默认名称 `QS30-Clock-XXXX`；`password` 空字符串清除密码，8–63 字节字符串启用 WPA2。保存后设备约 2 秒重启。
 - `POST /api/effect`：发送 `{effect:0-3,enabled:true|false}`；`1` 为防中毒巡检，`2` 为逐位漫游，`3` 为数字滚动，设置会保存。
 - `POST /api/display`：发送 `{mode:"test",digits:[0,1,2,3],colon:true}` 手动显示四位数字；`{mode:"self_test"}` 执行 0–9 自检；`{mode:"off"}` 关闭辉光管（数码全灭并切断高压）；`{mode:"normal"}` 恢复时钟显示。
 

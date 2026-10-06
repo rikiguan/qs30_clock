@@ -41,12 +41,16 @@ static void button_task(void *argument)
         if (stable_pressed && !reset_triggered && pressed_at != 0 &&
             (xTaskGetTickCount() - pressed_at) >= pdMS_TO_TICKS(FACTORY_RESET_HOLD_MS)) {
             reset_triggered = true;
-            ESP_LOGW(TAG, "8-second hold detected; clearing AP password and rebooting");
-            if (settings_clear_ap_password() == ESP_OK) {
+            ESP_LOGW(TAG, "8-second hold detected; restoring default AP name/password and rebooting");
+            esp_err_t reset_err = settings_set_ap_ssid("");
+            if (reset_err == ESP_OK) {
+                reset_err = settings_clear_ap_password();
+            }
+            if (reset_err == ESP_OK) {
                 vTaskDelay(pdMS_TO_TICKS(250));
                 esp_restart();
             } else {
-                ESP_LOGE(TAG, "failed to clear AP password");
+                ESP_LOGE(TAG, "failed to reset AP settings");
             }
         }
         vTaskDelay(pdMS_TO_TICKS(BUTTON_SAMPLE_MS));

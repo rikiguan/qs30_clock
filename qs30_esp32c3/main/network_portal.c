@@ -404,28 +404,53 @@ static esp_err_t ap_handler(httpd_req_t *request)
         return err;
     }
 
+    /* ssid 与 password 均可选，只更新出现的字段，另一个保持原样 */
+    cJSON *ssid_item = cJSON_GetObjectItemCaseSensitive(body, "ssid");
     cJSON *password_item = cJSON_GetObjectItemCaseSensitive(body, "password");
-    bool valid = cJSON_IsString(password_item) && password_item->valuestring != NULL;
-    size_t password_length = valid ? strlen(password_item->valuestring) : 0;
-    valid = valid && (password_length == 0 ||
-                     (password_length >= 8 && password_length <= SETTINGS_AP_PASSWORD_MAX_BYTES));
+    bool has_ssid = cJSON_IsString(ssid_item) && ssid_item->valuestring != NULL;
+    bool has_password = cJSON_IsString(password_item) && password_item->valuestring != NULL;
+    size_t ssid_length = has_ssid ? strlen(ssid_item->valuestring) : 0;
+    size_t password_length = has_password ? strlen(password_item->valuestring) : 0;
+    bool valid = (has_ssid || has_password) &&
+                 (!has_ssid || ssid_length <= SETTINGS_AP_SSID_MAX_BYTES) &&
+                 (!has_password ||
+                  (password_length == 0 ||
+                   (password_length >= 8 && password_length <= SETTINGS_AP_PASSWORD_MAX_BYTES)));
     if (!valid) {
-        cJSON_AddStringToObject(response, "error", "password must be empty or 8-63 bytes");
+        cJSON_AddStringToObject(response, "error",
+                                "ssid must be 1-32 bytes; password must be empty or 8-63 bytes");
         err = send_json(request, "400 Bad Request", response);
         cJSON_Delete(response);
         cJSON_Delete(body);
         return err;
     }
 
-    char new_password[SETTINGS_AP_PASSWORD_MAX_BYTES + 1];
-    strlcpy(new_password, password_item->valuestring, sizeof(new_password));
-    err = settings_set_ap_password(new_password);
+    char new_ssid[SETTINGS_AP_SSID_MAX_BYTES + 1] = "";
+    char new_password[SETTINGS_AP_PASSWORD_MAX_BYTES + 1] = "";
+    if (has_ssid) {
+        strlcpy(new_ssid, ssid_item->valuestring, sizeof(new_ssid));
+    }
+    if (has_password) {
+        strlcpy(new_password, password_item->valuestring, sizeof(new_password));
+    }
     cJSON_Delete(body);
-    if (err != ESP_OK) {
-        cJSON_AddStringToObject(response, "error", "failed to save password");
-        esp_err_t response_err = send_json(request, "500 Internal Server Error", response);
-        cJSON_Delete(response);
-        return response_err;
+    if (has_ssid) {
+        err = settings_set_ap_ssid(new_ssid);
+        if (err != ESP_OK) {
+            cJSON_AddStringToObject(response, "error", "failed to save ssid");
+            esp_err_t response_err = send_json(request, "500 Internal Server Error", response);
+            cJSON_Delete(response);
+            return response_err;
+        }
+    }
+    if (has_password) {
+        err = settings_set_ap_password(new_password);
+        if (err != ESP_OK) {
+            cJSON_AddStringToObject(response, "error", "failed to save password");
+            esp_err_t response_err = send_json(request, "500 Internal Server Error", response);
+            cJSON_Delete(response);
+            return response_err;
+        }
     }
     cJSON_AddBoolToObject(response, "ok", true);
     cJSON_AddStringToObject(response, "message", "saved; AP will restart in 2 seconds");
@@ -482,8 +507,17 @@ static esp_err_t start_wifi(void)
 {
     uint8_t mac[6];
     ESP_RETURN_ON_ERROR(esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP), TAG, "read MAC failed");
-    snprintf(s_ssid, sizeof(s_ssid), "QS30-Clock-%02X%02X", mac[4], mac[5]);
-    esp_err_t err = settings_get_ap_password(s_password, sizeof(s_password));
+    char default_ssid[sizeof(s_ssid)];
+    snprintf(default_ssid, sizeof(default_ssid), "QS30-Clock-%02X%02X", mac[4], mac[5]);
+    esp_err_t err = settings_get_ap_ssid(s_ssid, sizeof(s_ssid));
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "could not read AP SSID: %s; using default", esp_err_to_name(err));
+        s_ssid[0] = '\0';
+    }
+    if (s_ssid[0] == '\0') {
+        strlcpy(s_ssid, default_ssid, sizeof(s_ssid));
+    }
+    err = settings_get_ap_password(s_password, sizeof(s_password));
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "could not read AP password: %s; using open AP", esp_err_to_name(err));
         s_password[0] = '\0';
