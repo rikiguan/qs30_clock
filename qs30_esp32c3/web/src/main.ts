@@ -1,5 +1,4 @@
 import './style.css'
-import { startGlowScene } from './scene'
 import { startTubeClock, type TubeClock } from './tube-clock'
 
 /** PCF8563 日期时间字段（firmware: network_portal.c status_handler） */
@@ -46,11 +45,15 @@ function $<T extends HTMLElement>(id: string): T {
 
 const ui = {
   toast: $<HTMLDivElement>('toast'),
-  glowCanvas: $<HTMLCanvasElement>('glow-canvas'),
   lamp: $<HTMLSpanElement>('lamp-link'),
   lampText: $<HTMLSpanElement>('lamp-text'),
   rtcBadge: $<HTMLSpanElement>('rtc-badge'),
   tubeCanvas: $<HTMLCanvasElement>('tube-canvas'),
+  resetView: $<HTMLButtonElement>('reset-view'),
+  previewNote: $<HTMLSpanElement>('preview-note'),
+  renderLabel: $<HTMLSpanElement>('render-label'),
+  fallback: $<HTMLDivElement>('tube-fallback'),
+  fallbackDigits: $<HTMLDivElement>('fallback-digits'),
   chipSsid: $<HTMLSpanElement>('chip-ssid'),
   chipSec: $<HTMLSpanElement>('chip-sec'),
   localTime: $<HTMLSpanElement>('local-time'),
@@ -100,10 +103,21 @@ function showMessage(text: string, error = false): void {
   toastTimer = window.setTimeout(() => ui.toast.classList.remove('show'), 3600)
 }
 
+let connected = false
+let displayMode = 0
+let displayedDigits: number[] = [0, 0, 0, 0]
+let displayedColon = false
+let effectDraftDirty = false
+let testDraftDirty = false
+ui.effect.addEventListener('change', () => { effectDraftDirty = true })
+ui.digits.forEach((input) => input.addEventListener('input', () => { testDraftDirty = true }))
+ui.testColon.addEventListener('change', () => { testDraftDirty = true })
+
 function setLink(ok: boolean): void {
+  connected = ok
   ui.lamp.classList.toggle('ok', ok)
   ui.lamp.classList.toggle('err', !ok)
-  ui.lampText.textContent = ok ? 'ONLINE' : 'OFFLINE'
+  ui.lampText.textContent = ok ? '设备已连接' : '设备未连接'
 }
 
 /* ── 走时偏差 ─────────────────────────────
@@ -132,25 +146,53 @@ function renderDrift(): void {
     ui.driftNote.textContent = '走时一致（偏差小于 0.1 s）'
     return
   }
-  const text = `${abs >= 100 ? sec.toFixed(0) : sec.toFixed(1)} s`
+  const text = `${abs >= 100 ? abs.toFixed(0) : abs.toFixed(1)} s`
   ui.driftValue.textContent = sec > 0 ? `+${text}` : `−${text}`
   ui.driftValue.className = `clock-value drift-value ${abs < 2 ? 'ok' : abs < 10 ? 'warn' : 'bad'}`
   ui.driftNote.textContent = `设备${sec > 0 ? '快' : '慢'} ${text} · 已校正网络延迟`
 }
 
+function showPreview(h: number, m: number, colonOn: boolean, label: string): void {
+  tubeClock?.setTime(h, m, colonOn)
+  const digits = pad(h) + ':' + pad(m)
+  ui.fallbackDigits.textContent = digits
+  ui.previewNote.textContent = label
+  ui.tubeCanvas.setAttribute('aria-label', label + '，' + digits + '；拖动或方向键旋转，Home 复位')
+}
+
+function blankPreview(label: string): void {
+  tubeClock?.setBlank()
+  ui.fallbackDigits.textContent = '--:--'
+  ui.previewNote.textContent = label
+  ui.tubeCanvas.setAttribute('aria-label', label + '；拖动或方向键旋转，Home 复位')
+}
+
 function renderLocalClock(): void {
   const now = new Date()
   ui.localTime.textContent = fmtHMS(now)
-  if (rtcValid && driftMs !== null) {
-    const device = new Date(now.getTime() + driftMs)
-    ui.deviceTime.textContent = fmtHMS(device)
-    tubeClock?.setTime(device.getHours(), device.getMinutes(), device.getSeconds() % 2 === 0)
+  if (!connected) {
+    showPreview(now.getHours(), now.getMinutes(), now.getSeconds() % 2 === 0, '本机时间预览 · 设备未连接')
+    return
+  }
+  const device = rtcValid && driftMs !== null ? new Date(now.getTime() + driftMs) : null
+  ui.deviceTime.textContent = device ? fmtHMS(device) : '--:--:--'
+  if (displayMode === 3) {
+    blankPreview('辉光管已关闭')
+  } else if (displayMode === 1 && displayedDigits.length === 4) {
+    showPreview(displayedDigits[0] * 10 + displayedDigits[1], displayedDigits[2] * 10 + displayedDigits[3], displayedColon, '设备测试模式 · 自定义数字')
+  } else if (displayMode === 2) {
+    // The API does not expose the live self-test digit; do not invent its timing.
+    blankPreview('设备正在执行 0–9 自检')
+  } else if (device) {
+    showPreview(device.getHours(), device.getMinutes(), device.getSeconds() % 2 === 0, '设备时间 · 实时预览')
+  } else {
+    blankPreview('RTC 未同步 · 等待校准')
   }
 }
 setInterval(renderLocalClock, 250)
 
 function updateDisplayStatus(s: StatusPayload): void {
-  if (document.activeElement !== ui.effect) ui.effect.value = String(s.effect || 0)
+  if (!effectDraftDirty && document.activeElement !== ui.effect) ui.effect.value = String(s.effect || 0)
   const durations = s.effect_durations || []
   ui.effectDurations.forEach((slider, i) => {
     if (document.activeElement === slider) return
@@ -162,11 +204,14 @@ function updateDisplayStatus(s: StatusPayload): void {
   const digits: number[] = s.test_digits || []
   digits.forEach((digit, i) => {
     const input = ui.digits[i]
-    if (input !== undefined && document.activeElement !== input) input.value = String(digit)
+    if (!testDraftDirty && input !== undefined && document.activeElement !== input) input.value = String(digit)
   })
-  ui.testColon.checked = !!s.test_colon
+  if (!testDraftDirty) ui.testColon.checked = !!s.test_colon
   /* display_mode: 0 正常 / 1 测试 / 2 自检 / 3 辉光管关闭 */
   const mode = s.display_mode ?? 0
+  displayMode = mode
+  displayedDigits = digits
+  displayedColon = !!s.test_colon
   ui.showTest.classList.toggle('active', mode === 1)
   ui.selfTest.classList.toggle('active', mode === 2)
   ui.offDisplay.classList.toggle('active', mode === 3)
@@ -178,16 +223,31 @@ function clearTubes(): void {
   ui.deviceTime.textContent = '--:--:--'
 }
 
+let polling = false
 async function pollStatus(): Promise<void> {
+  if (polling) return
+  polling = true
+  const controller = new AbortController()
+  const timeout = window.setTimeout(() => controller.abort(), 4500)
   const t0 = performance.now()
   let s: StatusPayload
   try {
-    const r = await fetch('/api/status', { cache: 'no-store' })
+    const r = await fetch('/api/status', { cache: 'no-store', signal: controller.signal })
     if (!r.ok) throw new Error(`HTTP ${r.status}`)
     s = (await r.json()) as StatusPayload
   } catch {
     setLink(false)
+    ui.rtcBadge.textContent = '等待设备连接'
+    ui.rtcBadge.className = 'badge warn'
+    ui.deviceTime.textContent = '--:--:--'
+    ui.driftValue.textContent = '—'
+    ui.driftValue.className = 'clock-value drift-value'
+    ui.driftNote.textContent = '请连接时钟热点后重试'
+    renderLocalClock()
     return
+  } finally {
+    clearTimeout(timeout)
+    polling = false
   }
   const rtt = performance.now() - t0
   const receivedAt = Date.now()
@@ -204,6 +264,7 @@ async function pollStatus(): Promise<void> {
     driftMs = null
     ui.rtcBadge.textContent = 'RTC 未同步'
     ui.rtcBadge.className = 'badge warn'
+    ui.driftNote.textContent = '设备时间未同步，请进行校准'
     clearTubes()
   }
   renderDrift()
@@ -211,6 +272,7 @@ async function pollStatus(): Promise<void> {
   ui.chipSsid.textContent = `AP · ${s.ssid || '未知'}`
   ui.chipSec.textContent = s.secured ? 'WPA2 加密' : '开放热点'
   updateDisplayStatus(s)
+  renderLocalClock()
 }
 
 /* ── 操作 ─────────────────────────────── */
@@ -247,6 +309,7 @@ ui.saveEffect.addEventListener('click', async () => {
     })
     const data = (await r.json()) as ApiResult
     if (!r.ok) throw new Error(data.error || '应用失败')
+    effectDraftDirty = false
     showMessage(effect === 0 ? '特效已关闭' : '特效已应用')
     void pollStatus()
   } catch (e) {
@@ -349,6 +412,7 @@ ui.showTest.addEventListener('click', async () => {
   }
   try {
     await setDisplayMode('test', digits)
+    testDraftDirty = false
     showMessage('已进入测试模式')
     void pollStatus()
   } catch (e) {
@@ -360,6 +424,7 @@ ui.selfTest.addEventListener('click', async () => {
   try {
     await setDisplayMode('self_test')
     showMessage('正在执行 0–9 自检')
+    void pollStatus()
   } catch (e) {
     showMessage(e instanceof Error ? e.message : '显示模式切换失败', true)
   }
@@ -437,8 +502,20 @@ ui.savePassword.addEventListener('click', async () => {
 
 /* ── 启动 ─────────────────────────────── */
 
-startGlowScene(ui.glowCanvas)
 tubeClock = startTubeClock(ui.tubeCanvas)
+ui.resetView.addEventListener('click', () => tubeClock?.resetView())
+function showFallback(show: boolean): void {
+  ui.tubeCanvas.hidden = show
+  ui.fallback.hidden = !show
+  ui.renderLabel.textContent = show ? '时钟预览' : '3D 设备预览'
+  ui.resetView.hidden = show
+  const hint = document.querySelector<HTMLElement>('.stage-hint')
+  if (hint) hint.hidden = show
+}
+showFallback(!tubeClock)
+ui.tubeCanvas.addEventListener('webglcontextlost', () => showFallback(true))
+ui.tubeCanvas.addEventListener('webglcontextrestored', () => showFallback(false))
+renderLocalClock()
 
 void pollStatus()
 setInterval(() => void pollStatus(), 1000)

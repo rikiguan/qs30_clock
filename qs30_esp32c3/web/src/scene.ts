@@ -48,8 +48,10 @@ void main() {
   vec2 uv = gl_PointCoord - 0.5;
   float d = length(uv) * 2.0;
   float glow = exp(-d * d * 4.5) * smoothstep(1.0, 0.55, d);
-  vec3 col = mix(vec3(1.0, 0.60, 0.22), vec3(1.0, 0.85, 0.55), vHeat);
-  gl_FragColor = vec4(col * (0.55 + 0.35 * vTwinkle), glow * (0.22 + 0.40 * vHeat) * vFade);
+  // The cool teal points keep the amber dust from turning the whole page into
+  // one hue, while the hotter points still echo the tube filaments.
+  vec3 col = mix(vec3(0.27, 0.78, 0.73), vec3(1.0, 0.58, 0.20), vHeat);
+  gl_FragColor = vec4(col * (0.55 + 0.35 * vTwinkle), glow * (0.18 + 0.42 * vHeat) * vFade);
 }
 `
 
@@ -112,11 +114,11 @@ export function startGlowScene(canvas: HTMLCanvasElement): void {
   scene.add(dust)
 
   // 地平线透视网格，随距离雾化
-  const grid = new GridHelper(70, 28, 0x5a3a16, 0x2c1c0a)
+  const grid = new GridHelper(70, 28, 0x397b77, 0x1d3c3d)
   grid.position.y = -7.5
   const gridMaterial = grid.material
   gridMaterial.transparent = true
-  gridMaterial.opacity = 0.45
+  gridMaterial.opacity = 0.28
   scene.add(grid)
 
   const pixelRatio = Math.min(window.devicePixelRatio || 1, 2)
